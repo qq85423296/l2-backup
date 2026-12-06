@@ -35,6 +35,12 @@ import { fileURLToPath } from 'node:url';
 
 const SELF_PATH = fileURLToPath(import.meta.url);
 const MAX_TEXT_BYTES = 8 * 1024 * 1024;
+// Signed release packages travel as base64 text under releases/ because the
+// repository must never contain a non-UTF8 git object. They are legitimately
+// larger than ordinary text, so they get their own cap and are always decoded
+// and scanned as their real bytes.
+const MAX_RELEASE_B64_BYTES = 64 * 1024 * 1024;
+const RELEASE_PACKAGE_RE = /^releases\/[A-Za-z0-9._-]+\.b64$/;
 const MAX_VIOLATIONS_OUTPUT = 500;
 
 // ---------------------------------------------------------------------------
@@ -276,7 +282,7 @@ const SENSITIVE_FILE_RE = new RegExp(`(?:^|/)(?:\\.env(?:$|\\.)|[^/]+\\.(?:pem|k
 
 const TOP_LEVEL_ALLOWED = new Set([
   '.github', '.gitignore', 'CONTRIBUTING.md', 'EXPORT-REPORT.json', 'LICENSE', 'NOTICE',
-  'README.md', 'SECURITY.md', 'admin-prototype', 'agent', 'docs', 'package.json', 'scripts', 'server',
+  'README.md', 'SECURITY.md', 'admin-prototype', 'agent', 'docs', 'package.json', 'releases', 'scripts', 'server',
 ]);
 
 const REQUIRED_FILES = [
@@ -437,12 +443,32 @@ function scanTreeFile(absolute, relative) {
   treeFiles.add(relative);
   scanPath('tree', relative);
   const name = path.posix.basename(relative);
+  let stat;
+  try { stat = lstatSync(absolute); } catch (error) { throw new Error(`TREE_STAT_FAILED ${relative}: ${error.message}`); }
+  if (RELEASE_PACKAGE_RE.test(relative)) {
+    // Never trust the encoded text: decode with strict validation and scan the
+    // decoded package bytes under the normal content rules. A package that
+    // cannot be decoded is itself a boundary violation.
+    if (stat.size > MAX_RELEASE_B64_BYTES) { record('release-package', relative, 'OVERSIZED_RELEASE_PACKAGE'); return; }
+    let encoded;
+    try { encoded = readFileSync(absolute, 'utf8'); } catch (error) { throw new Error(`TREE_READ_FAILED ${relative}: ${error.message}`); }
+    const cleaned = encoded.replace(/[\s]+/g, '');
+    if (!cleaned || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned) || cleaned.length % 4 !== 0) {
+      record('release-package', relative, 'RELEASE_BASE64_INVALID');
+      return;
+    }
+    const decoded = Buffer.from(cleaned, 'base64');
+    if (!decoded.length || decoded.toString('base64').replace(/=+$/, '') !== cleaned.replace(/=+$/, '')) {
+      record('release-package', relative, 'RELEASE_BASE64_INVALID');
+      return;
+    }
+    scanContent('release-package', relative, decoded.toString('utf8'));
+    return;
+  }
   if (!TEXT_EXTENSIONS.test(name) && !TEXT_NAMES.has(name)) {
     record('tree', relative, 'UNSCANNED_FILE_TYPE');
     return;
   }
-  let stat;
-  try { stat = lstatSync(absolute); } catch (error) { throw new Error(`TREE_STAT_FAILED ${relative}: ${error.message}`); }
   if (stat.size > MAX_TEXT_BYTES) { record('tree', relative, 'OVERSIZED_TEXT'); return; }
   let data;
   try { data = readFileSync(absolute); } catch (error) { throw new Error(`TREE_READ_FAILED ${relative}: ${error.message}`); }

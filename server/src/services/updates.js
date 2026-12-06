@@ -366,6 +366,62 @@ async function fetchAllowed(startUrl, options, fetchImpl, timeoutMs) {
   fail(502, 'UPDATE_REDIRECT_BLOCKED', '更新源重定向被拒绝')
 }
 
+// Public repositories carry signed packages as base64 text files (`*.b64`) so
+// that the boundary scanner never has to accept a non-UTF8 git object. A
+// release is transferred as base64 when its URL ends in .b64 or the response is
+// announced as text/plain; the decoded bytes (not the encoded text) are what
+// gets hashed and validated afterwards.
+function isBase64Transfer(release, response) {
+  let pathname = ''
+  try { pathname = new URL(release.url).pathname } catch { pathname = String(release.url || '') }
+  if (pathname.toLowerCase().endsWith('.b64')) return true
+  return String(response.headers.get('content-type') || '').toLowerCase().startsWith('text/plain')
+}
+
+function decodeBase64Package(text) {
+  const cleaned = text.replace(/[\s]+/g, '')
+  if (!cleaned) fail(502, 'UPDATE_PACKAGE_INVALID', '核心更新包 base64 内容为空')
+  if (!/^[A-Za-z0-9+/=]*$/.test(cleaned)) fail(502, 'UPDATE_PACKAGE_INVALID', '核心更新包 base64 字符无效')
+  if (cleaned.length % 4 === 1) fail(502, 'UPDATE_PACKAGE_INVALID', '核心更新包 base64 长度无效')
+  const padded = cleaned.length % 4 === 0 ? cleaned : `${cleaned}${'='.repeat(4 - (cleaned.length % 4))}`
+  if (!/^[A-Za-z0-9+/]*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(padded)) {
+    fail(502, 'UPDATE_PACKAGE_INVALID', '核心更新包 base64 填充无效')
+  }
+  const decoded = Buffer.from(padded, 'base64')
+  if (!decoded.length) fail(502, 'UPDATE_PACKAGE_INVALID', '核心更新包 base64 解码为空')
+  // Buffer.from silently drops invalid characters, so re-encode and compare.
+  if (decoded.toString('base64').replace(/=+$/, '') !== padded.replace(/=+$/, '')) {
+    fail(502, 'UPDATE_PACKAGE_INVALID', '核心更新包 base64 解码结果不一致')
+  }
+  return decoded
+}
+
+async function downloadBase64Package(response, file, release, maxBytes) {
+  const chunks = []
+  let encodedSize = 0
+  for await (const chunk of response.body) {
+    encodedSize += chunk.length
+    if (encodedSize > maxBytes) {
+      await response.body.cancel().catch(() => {})
+      fail(502, 'UPDATE_PACKAGE_TOO_LARGE', '核心更新包 base64 文本超过大小限制')
+    }
+    chunks.push(Buffer.from(chunk))
+  }
+  const decoded = decodeBase64Package(Buffer.concat(chunks, encodedSize).toString('utf8'))
+  if (decoded.length > maxBytes) fail(502, 'UPDATE_PACKAGE_TOO_LARGE', '核心更新包解码后超过大小限制')
+  const digest = createHash('sha256').update(decoded).digest('hex')
+  let handle
+  try {
+    handle = await fs.promises.open(file, 'wx', 0o600)
+    await handle.write(decoded)
+    await handle.sync()
+  } finally {
+    await handle?.close()
+  }
+  if (digest !== release.sha256) fail(502, 'UPDATE_HASH_MISMATCH', '核心更新包 SHA-256 不匹配')
+  return decoded.length
+}
+
 async function downloadPackage(release, file, options, fetchImpl, timeoutMs, maxBytes) {
   const { response } = await fetchAllowed(release.url, options, fetchImpl, timeoutMs)
   const announced = Number(response.headers.get('content-length') || 0)
@@ -374,6 +430,7 @@ async function downloadPackage(release, file, options, fetchImpl, timeoutMs, max
     fail(502, 'UPDATE_PACKAGE_TOO_LARGE', '核心更新包超过大小限制')
   }
   if (!response.body) fail(502, 'UPDATE_PACKAGE_EMPTY', '核心更新包为空')
+  if (isBase64Transfer(release, response)) return downloadBase64Package(response, file, release, maxBytes)
   const hash = createHash('sha256')
   let size = 0
   let handle

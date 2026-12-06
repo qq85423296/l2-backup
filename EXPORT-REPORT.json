@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-06T11:50:18.690Z",
+  "generatedAt": "2026-12-06T12:57:07.189Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -12,7 +12,7 @@
     "count": 10
   },
   "publicFileCount": 257,
-  "privateFileCount": 503,
+  "privateFileCount": 504,
   "publicSourceManifest": [
     {
       "path": "admin-prototype/index.html",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "caca80e3996b80cc2952a56a65a966fe4c2f25da5926f17b3eb13662baa7d625"
+      "sha256": "aa09bbf18305ac509e4aaaeb6de956e0e71facce509a9e801a949c7e50b201c6"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "da38a3a2d25d93117fce0b28be455fcf7313a585cfd438146fcd6f2b94113647"
+      "sha256": "b52a00cd23cc42e2c78ffc353f6f62a4af008f784c8982bfa31f183d5a38e9e8"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "403832f97f5964fba4c284a3325f9eac821b0d5fdb440924aec2c30470d98bad"
+      "sha256": "0ae886e830de1bd3e1b0d6ba3af89dc9bc38d16137e6e0408e91e9d98df6edf7"
     },
     {
       "path": "agent/src/agent.js",
@@ -496,8 +496,8 @@
     },
     {
       "path": "agent/src/config.js",
-      "bytes": 14493,
-      "sha256": "34f1d516ef9052e4504e7a03b0e566e7f6f76cdc3c3809fd2bb08044199d357e"
+      "bytes": 14941,
+      "sha256": "9d5047f5729198d61ef586301c081bfc38bad3217982513061340084d1378e30"
     },
     {
       "path": "agent/src/control-client.js",
@@ -727,7 +727,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "bc126ceb103c740a32d34db77e9f928fe3b33cb107b857b4dfbe56193f6296d8"
+      "sha256": "8132751509348b7bb80ff2e39000156a6012c00c60fa11d3542038a14d59e50a"
     },
     {
       "path": "server/src/app.js",
@@ -751,8 +751,8 @@
     },
     {
       "path": "server/src/config.js",
-      "bytes": 9127,
-      "sha256": "ee081812f841969aefc2daf8982fd4e8fec8ac5309414de188d76159e65fcb83"
+      "bytes": 9281,
+      "sha256": "45089387b0454ffd54fd075280b0eb39da1e1ec1e4ede4589cabe85e2123fe04"
     },
     {
       "path": "server/src/db.js",
@@ -1021,8 +1021,8 @@
     },
     {
       "path": "server/src/services/updates.js",
-      "bytes": 42331,
-      "sha256": "306fa1f2bbaefb5bbbcb9bd8116508b246e0955638895fa2e801ba37370c16dd"
+      "bytes": 45209,
+      "sha256": "ebde30d0c0bda318a3021128fa9e063646ccba65f6488dd7856143a9aa6e04c6"
     },
     {
       "path": "server/src/services/user-alerts.js",
@@ -1206,8 +1206,8 @@
     },
     {
       "path": "server/test/updates.test.js",
-      "bytes": 28513,
-      "sha256": "2b699b37b860fe46a5c3c2c3335ba18f8b27af863a4a3d52748efd93620108b0"
+      "bytes": 33555,
+      "sha256": "21367ed87261fccfc70d0602c0acd7efebe652d50d06d2c894a8a1c25304b745"
     },
     {
       "path": "server/test/user-alerts.test.js",
@@ -1237,8 +1237,14 @@
   ],
   "publicAdapters": [
     {
+      "path": "agent/src/config.js",
+      "originalSha256": "9d5047f5729198d61ef586301c081bfc38bad3217982513061340084d1378e30",
+      "adaptedSha256": "6a55b43f21ca4dcb0821ac420e5e0d0f07aa9e0b5c406c3a9ac85d2964da8184",
+      "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
+    },
+    {
       "path": "server/src/config.js",
-      "originalSha256": "ee081812f841969aefc2daf8982fd4e8fec8ac5309414de188d76159e65fcb83",
+      "originalSha256": "45089387b0454ffd54fd075280b0eb39da1e1ec1e4ede4589cabe85e2123fe04",
       "adaptedSha256": "4ad355304da4b0e40eb5bf6385ed5c2677e3f23ff9eba9cce4ff6ec0daf567a4",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
@@ -1412,7 +1418,7 @@
     }
   ],
   "privateSourceManifest": {
-    "count": 499,
+    "count": 500,
     "note": "完整清单仅保存在私有仓库 EXPORT-REPORT.json"
   },
   "excludedDirectories": {
@@ -1422,11 +1428,11 @@
     }
   },
   "excludedFromPublic": {
-    "count": 638,
+    "count": 639,
     "reasons": {
       "not-in-strict-export-allowlists": 187,
       "sensitive-file-denied": 1,
-      "private-provider-protocol-test-or-doc-snapshot": 450
+      "private-provider-protocol-test-or-doc-snapshot": 451
     }
   },
   "publicUnresolvedImports": [],

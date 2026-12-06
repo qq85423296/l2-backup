@@ -216,12 +216,13 @@ function readConfiguredPlugin(provider, env, stateDir) {
   const enabled = env[`${prefix}_ENABLED`] === 'true';
   const spoolDir = path.resolve(env.AGENT_SPOOL_DIR || path.join(stateDir, 'spool', provider));
   if (!path.isAbsolute(spoolDir)) throw new AgentError('INVALID_CONFIG', 'AGENT_SPOOL_DIR 必须是绝对路径');
+  const configuredDirectOptions = directOptions(env[`${prefix}_DIRECT_OPTIONS_JSON`]);
   return {
     id: provider,
     enabled,
     authMode: DIRECT_AUTH_MODE,
     spoolDir,
-    directOptions: directOptions(env[`${prefix}_DIRECT_OPTIONS_JSON`]),
+    directOptions: configuredDirectOptions,
   };
 }
 

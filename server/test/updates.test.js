@@ -541,3 +541,100 @@ test('semantic version ordering handles prereleases without treating them as new
   assert.equal(compareVersions('0.2.0', '0.2.0-rc.1') > 0, true)
   assert.equal(compareVersions('0.2.0-rc.2', '0.2.0-rc.10') < 0, true)
 })
+
+// ---------------------------------------------------------------------------
+// task-53：公开仓库以 base64 文本传输签名更新包（releases/*.b64）。更新器必须
+// 先严格解码再哈希/写盘，拒绝非法 base64，并对编码文本与解码后字节都执行
+// maxPackageBytes 限制；feed 签名仍覆盖 url/sha256。
+// ---------------------------------------------------------------------------
+async function base64ReleaseServer(t, packageBytes, { urlPath = '/package.tar.gz.b64', contentType = 'text/plain; charset=utf-8' } = {}) {
+  const state = {
+    release: null,
+    packageRequests: 0,
+    encoded: Buffer.from(`${packageBytes.toString('base64')}\n`, 'utf8'),
+  }
+  const fixture = http.createServer((req, res) => {
+    if (req.url === '/feed.json') {
+      const body = Buffer.from(JSON.stringify(state.release))
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': body.length })
+      res.end(body)
+      return
+    }
+    if (req.url === urlPath) {
+      state.packageRequests += 1
+      res.writeHead(200, { 'content-type': contentType, 'content-length': state.encoded.length })
+      res.end(state.encoded)
+      return
+    }
+    res.writeHead(404).end()
+  })
+  fixture.listen(0, '127.0.0.1')
+  await once(fixture, 'listening')
+  t.after(async () => { await new Promise(resolve => fixture.close(resolve)) })
+  return { state, origin: `http://127.0.0.1:${fixture.address().port}` }
+}
+
+test('base64 release packages decode before hashing and hand the decoded bytes to the updater', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'base64-package-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  makeCore(directory)
+  const packageBytes = packageFixture()
+  const { state, origin } = await base64ReleaseServer(t, packageBytes)
+  state.release = releaseFixture(origin, packageBytes, { url: `${origin}/package.tar.gz.b64` })
+  const service = createUpdateService(updateConfig(directory, origin), {
+    spawnUpdater: async payload => { state.handoff = payload.request; return {} },
+  })
+  await service.check()
+  await service.apply({ version: '0.2.0' })
+  assert.ok(state.handoff, '解码成功后必须完成更新器交接')
+  const written = fs.readFileSync(state.handoff.archivePath)
+  assert.deepEqual(written, packageBytes, '写盘内容必须是解码后的包字节')
+  assert.equal(sha256(written), state.release.sha256)
+  assert.equal(state.packageRequests, 1)
+})
+
+test('base64 transfer also applies to text/plain responses without a .b64 URL', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'base64-content-type-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  makeCore(directory)
+  const packageBytes = packageFixture()
+  const { state, origin } = await base64ReleaseServer(t, packageBytes, { urlPath: '/package.tar.gz' })
+  state.release = releaseFixture(origin, packageBytes)
+  const service = createUpdateService(updateConfig(directory, origin), {
+    spawnUpdater: async payload => { state.handoff = payload.request; return {} },
+  })
+  await service.check()
+  await service.apply({ version: '0.2.0' })
+  assert.deepEqual(fs.readFileSync(state.handoff.archivePath), packageBytes)
+})
+
+test('invalid base64 packages fail closed and never reach the updater', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'base64-invalid-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  makeCore(directory)
+  const packageBytes = packageFixture()
+  const { state, origin } = await base64ReleaseServer(t, packageBytes)
+  state.release = releaseFixture(origin, packageBytes, { url: `${origin}/package.tar.gz.b64` })
+  state.encoded = Buffer.from('this is not base64!!!\n', 'utf8')
+  let spawned = false
+  const service = createUpdateService(updateConfig(directory, origin), {
+    spawnUpdater: async () => { spawned = true; return {} },
+  })
+  await service.check()
+  await assert.rejects(service.apply({ version: '0.2.0' }), error => error.code === 'UPDATE_PACKAGE_INVALID')
+  assert.equal(spawned, false)
+})
+
+test('base64 encoded text and decoded bytes are both bounded by maxPackageBytes', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'base64-limit-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  makeCore(directory)
+  const packageBytes = packageFixture({ files: { 'server/src/big.js': Buffer.from(Array.from({ length: 8192 }, (_, index) => (index * 37) % 251)) } })
+  const { state, origin } = await base64ReleaseServer(t, packageBytes)
+  state.release = releaseFixture(origin, packageBytes, { url: `${origin}/package.tar.gz.b64` })
+  const service = createUpdateService(updateConfig(directory, origin, { UPDATE_MAX_PACKAGE_BYTES: '1024' }), {
+    spawnUpdater: async () => { throw new Error('must not spawn') },
+  })
+  await service.check()
+  await assert.rejects(service.apply({ version: '0.2.0' }), error => error.code === 'UPDATE_PACKAGE_TOO_LARGE')
+})

@@ -3,6 +3,11 @@ import { fileURLToPath } from 'node:url'
 
 const serverRoot = fileURLToPath(new URL('..', import.meta.url))
 
+// 官方发布源与受信公钥默认值（公钥可公开；私钥仅保存在私有签名环境）。
+// 任何部署开箱即可“检查更新”；环境变量仍可显式覆盖或置空以禁用。
+const DEFAULT_UPDATE_FEED_URL = 'https://gitee.com/zhpjuyun/l2-backup/raw/main/releases/latest.json'
+const DEFAULT_UPDATE_PUBLIC_KEY = 'pzVJw3DUczEz4Kai4pDzze4mqgD+q26TVwAJOPft41Y='
+
 function booleanEnv(value, fallback = false, name = 'COOKIE_SECURE') {
   if (value === undefined || value === '') return fallback
   if (['1', 'true', 'yes', 'on'].includes(String(value).toLowerCase())) return true
@@ -103,10 +108,10 @@ export function loadConfig(env = process.env) {
     updateCoreRoot: path.resolve(env.UPDATE_CORE_ROOT || path.join(serverRoot, '..')),
     updateStateDir: path.resolve(env.UPDATE_STATE_DIR || path.join(dataDir, 'updates')),
     updateUpdaterPath: path.resolve(env.UPDATE_UPDATER_PATH || path.join(serverRoot, '..', 'scripts', 'apply-core-update.mjs')),
-    updateFeedUrl: String(env.UPDATE_FEED_URL || '').trim(),
+    updateFeedUrl: String(env.UPDATE_FEED_URL ?? DEFAULT_UPDATE_FEED_URL).trim(),
     updateTrustedFeeds: listEnv(env.UPDATE_TRUSTED_FEEDS),
     updateTrustedOrigins: listEnv(env.UPDATE_TRUSTED_ORIGINS),
-    updatePublicKey: env.UPDATE_PUBLIC_KEY || '',
+    updatePublicKey: env.UPDATE_PUBLIC_KEY ?? DEFAULT_UPDATE_PUBLIC_KEY,
     updateGithubUrl: githubUrlEnv(env.UPDATE_GITHUB_URL),
     updateGiteeUrl: giteeUrlEnv(env.UPDATE_GITEE_URL || 'https://gitee.com/zhpjuyun/l2-backup'),
     updateHealthUrl: String(env.UPDATE_HEALTH_URL || '').trim(),

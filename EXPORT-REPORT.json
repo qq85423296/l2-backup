@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-06T09:40:04.794Z",
+  "generatedAt": "2026-12-06T11:50:18.690Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "ed6d1acd467c3ded728ea2ecc3f1cec7440329705dd8c804d7174be2522abbfb"
+      "sha256": "caca80e3996b80cc2952a56a65a966fe4c2f25da5926f17b3eb13662baa7d625"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "d07c5d6928f6f26eb82c8488b8c95b143f0282bb09ca85e5373c8799ed08d804"
+      "sha256": "da38a3a2d25d93117fce0b28be455fcf7313a585cfd438146fcd6f2b94113647"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "6a774baf2147a20c21a4d23132f6226332c6de91b99c88f05569d0c4217908d1"
+      "sha256": "403832f97f5964fba4c284a3325f9eac821b0d5fdb440924aec2c30470d98bad"
     },
     {
       "path": "agent/src/agent.js",
@@ -727,7 +727,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "d8dc9132fd4056ec079270e7b20105682deb97227d6aa8f5b89b1a9acfe33209"
+      "sha256": "bc126ceb103c740a32d34db77e9f928fe3b33cb107b857b4dfbe56193f6296d8"
     },
     {
       "path": "server/src/app.js",
@@ -751,8 +751,8 @@
     },
     {
       "path": "server/src/config.js",
-      "bytes": 8694,
-      "sha256": "5300f34e1df445f9d9c86f7ab8273adead7a860f822cba8a7b396eee0fce9bfa"
+      "bytes": 9127,
+      "sha256": "ee081812f841969aefc2daf8982fd4e8fec8ac5309414de188d76159e65fcb83"
     },
     {
       "path": "server/src/db.js",
@@ -1238,8 +1238,8 @@
   "publicAdapters": [
     {
       "path": "server/src/config.js",
-      "originalSha256": "5300f34e1df445f9d9c86f7ab8273adead7a860f822cba8a7b396eee0fce9bfa",
-      "adaptedSha256": "86d2660087789dae04d50f997b2263a36e6415e6369d6e55559656a155190597",
+      "originalSha256": "ee081812f841969aefc2daf8982fd4e8fec8ac5309414de188d76159e65fcb83",
+      "adaptedSha256": "4ad355304da4b0e40eb5bf6385ed5c2677e3f23ff9eba9cce4ff6ec0daf567a4",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {

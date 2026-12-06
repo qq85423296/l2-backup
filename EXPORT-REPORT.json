@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-06T14:15:20.504Z",
+  "generatedAt": "2026-12-06T15:58:17.509Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "b3fb93781d86094ad82ba8e94255687a925f47836581951e4243e117bc675ce1"
+      "sha256": "ec800d4e76832e27a159988e483add2f4ad40a18ad33250b7d61094add028a7d"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "a81a7238a8d622935ab35e467a233a5070924cfb9c881aa6452f459755a68177"
+      "sha256": "8cb41d43ed136d72713f3d493cd8508ae033f37e23691280c1ac78a9f489e53a"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -81,8 +81,8 @@
     },
     {
       "path": "admin-prototype/src/components/SidebarNav.vue",
-      "bytes": 7545,
-      "sha256": "ca86cdea76f0d5007028898e29cb7c115f9987cfe00afd81853069f63563c3cd"
+      "bytes": 7929,
+      "sha256": "46b6d4149ea23ea4170b0ef9630aaaffec90f92d3194e223654df2a611456bdd"
     },
     {
       "path": "admin-prototype/src/components/StatusTag.vue",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "0c2b2fc3791d562aa59aebc54c9c4f3f5a4a63db96cb9ad87fe2fee76f09d96a"
+      "sha256": "84bfebac099bfc45698963862d48a0b454f03b1b605ce27b86170eee0210cfb0"
     },
     {
       "path": "agent/src/agent.js",
@@ -727,7 +727,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "a16d5a20ba9a8b160563f7ab5c7cc8f020fc6fecd61ce30377478503a5c1d816"
+      "sha256": "f8fdb6acd181921fd858d83cc618db9fc58bcf342fcc8d1872059bab78afc83b"
     },
     {
       "path": "server/src/app.js",

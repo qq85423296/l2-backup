@@ -59,7 +59,7 @@ async function loadSidebarVersion() {
   }
 }
 
-async function checkForUpdates() {
+async function checkForUpdates({ silent = false } = {}) {
   if (updateChecking.value) return
   updateChecking.value = true
   updateError.value = ''
@@ -67,9 +67,13 @@ async function checkForUpdates() {
     const snapshot = await checkUpdates()
     updateAvailable.value = snapshot.updateAvailable
     updateVersion.value = snapshot.latestVersion || ''
-    if (!snapshot.updateAvailable) ElMessage.success('当前已是最新版本')
+    if (!snapshot.updateAvailable) {
+      // 自动检测不打扰用户；手动点击才提示“已是最新”。
+      if (!silent) ElMessage.success('当前已是最新版本')
+    }
   } catch (error) {
     updateError.value = error instanceof Error ? error.message : '检查更新失败'
+    if (!silent) ElMessage.error(updateError.value)
   } finally {
     updateChecking.value = false
   }
@@ -83,6 +87,9 @@ onMounted(async () => {
   if (!isRealMode) return
   void loadSidebarVersion()
   if (!adminMode.value) return
+  // 打开管理端即自动检测一次更新（静默）：有新版本时左下角直接出现
+  // “一键更新”按钮，用户无需任何操作。
+  void checkForUpdates({ silent: true })
   try {
     await apiFetch<{ nodeHealth: unknown[] }>('/api/admin/v1/overview')
   } catch { /* 状态由各页面自行展示 */ }

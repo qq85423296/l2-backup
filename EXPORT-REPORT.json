@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-06T01:56:15.316Z",
+  "generatedAt": "2026-12-06T02:57:40.421Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "ba07351e8cf7d3a36bac845897fd67d80995af50eb179dd1540accaf6200a215"
+      "sha256": "aa0bdf122b13e3ca6fa30fcdaf8c57c2fbadfb01c692cdd63ec1907024ae818b"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "5f30daed2db8cab86d7a89be5b1d004411a3207da887e35ec6ef92bc7709c36c"
+      "sha256": "4af203d7f0ea39451899cc8bb053fa3b6b6caf64b0c5df31150b827bcc8006a3"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "8a68a2e60034cb16e638e29366d7305d9e3356498fc23565a17614df9c049949"
+      "sha256": "d1ba09e82f05857f927d7c3a6e487c548a6f66ca2c36f3e4249c80fdd4566b73"
     },
     {
       "path": "agent/src/agent.js",
@@ -727,7 +727,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "5358b7c538d0acb7c78493ed708e6fc77ef10b111c3e0dae67377fe4f21a9036"
+      "sha256": "7d07a3beae0838562d819755f18df96eb2c93806a527a7f2b6a421e293975613"
     },
     {
       "path": "server/src/app.js",
@@ -1424,14 +1424,14 @@
   "excludedFromPublic": {
     "count": 638,
     "reasons": {
-      "not-in-strict-export-allowlists": 186,
+      "not-in-strict-export-allowlists": 187,
       "sensitive-file-denied": 1,
-      "private-provider-protocol-test-or-doc-snapshot": 451
+      "private-provider-protocol-test-or-doc-snapshot": 450
     }
   },
   "publicUnresolvedImports": [],
   "privateUnresolvedImports": {
-    "count": 378
+    "count": 384
   },
   "verification": {
     "publicUnresolvedImports": 0,
@@ -1464,5 +1464,9 @@
       "count": 0,
       "note": "明细仅保存在私有仓库报告"
     }
+  },
+  "privateIntentionalPublicCoreReferences": {
+    "count": 6,
+    "note": "受控公开核心引用明细仅保存在私有仓库 EXPORT-REPORT.json"
   }
 }

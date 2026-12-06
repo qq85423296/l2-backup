@@ -257,6 +257,7 @@ const ALLOWED_HOST_RES = [
   /^(?:www\.|gist\.|api\.)?github\.com$/i,
   /^raw\.githubusercontent\.com$/i,
   /^(?:www\.)?gitee\.com$/i,
+  /^raw\.giteeusercontent\.com$/i,
   /^nodejs\.org$/i,
   /^repo\.huaweicloud\.com$/i,
   /^(?:registry\.npmjs\.org|registry\.npmmirror\.com|npmjs\.org|www\.npmjs\.org|docs\.npmjs\.com)$/i,

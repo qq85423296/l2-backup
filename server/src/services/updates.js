@@ -30,7 +30,7 @@ const DEFAULT_UPDATER = path.join(DEFAULT_CORE_ROOT, 'scripts', 'apply-core-upda
 const KNOWN_HTTPS_HOSTS = new Set([
   'github.com', 'api.github.com', 'raw.githubusercontent.com', 'objects.githubusercontent.com',
   'release-assets.githubusercontent.com', 'github-releases.githubusercontent.com',
-  'gitee.com', 'gitee.io',
+  'gitee.com', 'gitee.io', 'raw.giteeusercontent.com',
 ])
 const ROOT_PACKAGE_FILES = new Set(['package.json', 'package-lock.json', 'npm-shrinkwrap.json'])
 const CORE_ROOTS = new Set(['server', 'agent', 'public', 'scripts'])

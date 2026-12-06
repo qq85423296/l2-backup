@@ -277,6 +277,32 @@ test('invalid signatures, untrusted package URLs, and hash mismatches never reac
   }
 })
 
+test('zero-config gitee feed accepts the raw CDN redirect host without extra trust config', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gitee-cdn-feed-'))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  makeCore(directory)
+  // Gitee raw 永远 302 到 raw.giteeusercontent.com；默认零配置 feed 不设置任何
+  // UPDATE_TRUSTED_* 环境变量，发布包 URL 位于该官方 CDN 主机也必须通过校验。
+  const packageBytes = packageFixture()
+  const release = releaseFixture('https://raw.giteeusercontent.com', packageBytes, {
+    url: 'https://raw.giteeusercontent.com/zhpjuyun/l2-backup/raw/main/releases/l2-backup-0.2.25.tar.gz.b64',
+  })
+  const fetchImpl = async () => new Response(JSON.stringify(release), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  })
+  const config = updateConfig(directory, 'https://unused.invalid', {
+    UPDATE_FEED_URL: 'https://gitee.com/zhpjuyun/l2-backup/raw/main/releases/latest.json',
+    UPDATE_TRUSTED_FEEDS: '',
+    UPDATE_TRUSTED_ORIGINS: '',
+  })
+  const service = createUpdateService(config, { fetch: fetchImpl })
+  const result = await service.check()
+  assert.equal(result.latest?.version, '0.2.0')
+  assert.equal(result.updateAvailable, true)
+  assert.equal(result.reason, 'UPDATE_AVAILABLE')
+})
+
 test('detached fixture apply verifies new directories and preserves data and installed plugins', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'core-apply-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))

@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-06T12:57:07.189Z",
+  "generatedAt": "2026-12-06T13:33:33.318Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "aa09bbf18305ac509e4aaaeb6de956e0e71facce509a9e801a949c7e50b201c6"
+      "sha256": "fbb17eb191cb6c65a62a8dff27fe036e9da03f10cde22e761940f575c9ebf303"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "b52a00cd23cc42e2c78ffc353f6f62a4af008f784c8982bfa31f183d5a38e9e8"
+      "sha256": "3818e14021139f6a8c1bd14b5d1db22d6d708dc5d4ddcc3490df4d89a1c45778"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "0ae886e830de1bd3e1b0d6ba3af89dc9bc38d16137e6e0408e91e9d98df6edf7"
+      "sha256": "80efd290a11f74697d82b80295744a8d428aee9287050f90dc2f744335e270b9"
     },
     {
       "path": "agent/src/agent.js",
@@ -727,7 +727,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "8132751509348b7bb80ff2e39000156a6012c00c60fa11d3542038a14d59e50a"
+      "sha256": "4de97559861a46cfd2812af9b18f3be101926050a3a927bd92b07fa6e7f6e085"
     },
     {
       "path": "server/src/app.js",
@@ -1021,8 +1021,8 @@
     },
     {
       "path": "server/src/services/updates.js",
-      "bytes": 45209,
-      "sha256": "ebde30d0c0bda318a3021128fa9e063646ccba65f6488dd7856143a9aa6e04c6"
+      "bytes": 45237,
+      "sha256": "6d3d87f4255db9c3b209b8bf35884391408ff530b89e2eba22af5bffd308181e"
     },
     {
       "path": "server/src/services/user-alerts.js",
@@ -1206,8 +1206,8 @@
     },
     {
       "path": "server/test/updates.test.js",
-      "bytes": 33555,
-      "sha256": "21367ed87261fccfc70d0602c0acd7efebe652d50d06d2c894a8a1c25304b745"
+      "bytes": 34896,
+      "sha256": "e41418e09a8bf61d8f368a84c94cdeeb57d9182ad3283f91727b20049f9edd1c"
     },
     {
       "path": "server/test/user-alerts.test.js",

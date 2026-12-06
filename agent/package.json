@@ -1,0 +1,22 @@
+{
+  "name": "l2-cloud-backup-agent",
+  "version": "0.2.19",
+  "private": true,
+  "type": "module",
+  "description": "L2云备份 Agent and local-fs provider (Node.js built-ins only)",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "start:once": "node src/index.js --once",
+    "offline-restore": "node src/offline-restore.js",
+    "test": "npm run test:public",
+    "test:public": "node --test test/provider.test.js test/backup.test.js test/scan-preview.test.js test/recovery-evidence.test.js test/capacity.test.js test/offline-schedule.test.js test/local-browse.test.js test/discovery.test.js test/filters.test.js test/agent.test.js test/local-delete.test.js test/enrollment-token-file.test.js test/backup-zip.test.js test/provider-capabilities.test.js test/plugin-sync.test.js test/plugin-sync-loop.test.js test/plugin-sync-e2e.test.js"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./backup": "./src/backup.js",
+    "./offline-restore": "./src/offline-restore.js"
+  }
+}

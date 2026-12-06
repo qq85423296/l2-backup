@@ -1,0 +1,37 @@
+name: core-tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core tests (Node.js 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: admin-prototype/package-lock.json
+      - name: Enforce local-fs-only open-source boundary
+        run: node scripts/check-open-boundary.mjs
+      - name: Install frontend dependencies
+        run: npm ci --prefix admin-prototype
+      - name: Run core tests and frontend checks
+        run: npm test

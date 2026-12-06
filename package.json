@@ -1,0 +1,18 @@
+{
+  "name": "l2-backup",
+  "private": true,
+  "type": "module",
+  "description": "L2云备份集中备份管理，本地存储+插件框架",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "npm run test:boundary && npm run test:server && npm run test:agent && npm run test:frontend && npm run typecheck:frontend",
+    "test:boundary": "node scripts/check-open-boundary.mjs",
+    "test:server": "npm --prefix server test",
+    "test:agent": "npm --prefix agent test",
+    "test:frontend": "npm --prefix admin-prototype test",
+    "typecheck:frontend": "npm --prefix admin-prototype run typecheck"
+  },
+  "version": "0.2.19"
+}

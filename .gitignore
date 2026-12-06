@@ -1,0 +1,49 @@
+# Dependencies and builds
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Runtime state and databases
+state/
+runtime/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.log
+
+# Credentials and key material: never commit these files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.p8
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+identity.json
+credentials.json
+token.json
+
+# Test evidence and local artifacts
+artifacts/
+test-results/
+playwright-report/
+screenshots/
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+
+# Editor and OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~

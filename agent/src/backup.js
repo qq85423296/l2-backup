@@ -1,0 +1,1439 @@
+import path from 'node:path';
+import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, utimes } from 'node:fs/promises';
+import { AgentError } from './errors.js';
+import { fsyncDirectory, pathLstat, readJson, sleep, writeJsonAtomic } from './fs-utils.js';
+import {
+  assertNoSymlinkComponents,
+  assertRelativePath,
+  canonicalSource,
+  canonicalSourceRoots,
+  isWithin,
+  regularFileOpenFlags,
+  safeJoin,
+} from './paths.js';
+import {
+  assertVersionId,
+  encryptionContext,
+  parseMasterKey,
+  unwrapDataKey,
+  wrapDataKey,
+} from './crypto.js';
+import { LocalFsProvider } from './local-fs.js';
+import { supportsProviderCapability } from './provider-capabilities.js';
+import { compileGlob, normalizeFilters } from './config.js';
+import { validateBackupEntryName } from './backup-zip.js';
+
+const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
+
+function providerDisplayRoot(provider) {
+  return provider.displayRoot || provider.root || null;
+}
+
+async function readDescriptorIfPresent(provider, versionId, operationContext = null) {
+  if (typeof provider.readDescriptorIfPresent === 'function') return provider.readDescriptorIfPresent(versionId, { operationContext });
+  try {
+    return await provider.readDescriptor(versionId, { operationContext });
+  } catch (error) {
+    if (error?.code === 'VERSION_NOT_FOUND') return null;
+    throw error;
+  }
+}
+
+async function openDefaultProvider(repositoryRoot) {
+  return LocalFsProvider.open(repositoryRoot);
+}
+
+function statSignature(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, stat.mode].join(':');
+}
+
+function assertStableStat(before, after, file) {
+  if (statSignature(before) !== statSignature(after)) {
+    throw new AgentError('SOURCE_CHANGED', `源文件在稳定窗口或读取期间发生变化: ${file}`);
+  }
+}
+
+export function publicVersion(result, repositoryRoot) {
+  const manifest = [];
+  let manifestBytes = 0;
+  let manifestTruncated = false;
+  for (const entry of result.manifest.entries) {
+    const item = {
+      type: entry.type,
+      path: entry.path,
+      ...(entry.type === 'file' ? { size: entry.size, plaintextDigest: entry.plaintextDigest } : {}),
+      mode: entry.mode,
+      mtimeMs: entry.mtimeMs,
+    };
+    const entryBytes = Buffer.byteLength(JSON.stringify(item));
+    if (manifest.length >= 10000 || manifestBytes + entryBytes > 1536 * 1024) {
+      manifestTruncated = true;
+      break;
+    }
+    manifest.push(item);
+    manifestBytes += entryBytes;
+  }
+  if (manifest.length !== result.manifest.entries.length) manifestTruncated = true;
+  return {
+    versionId: result.versionId,
+    runId: result.runId,
+    nodeId: result.nodeId,
+    taskId: result.taskId,
+    createdAt: result.createdAt,
+    sizeBytes: result.sizeBytes,
+    fileCount: result.fileCount,
+    verification: '强核验',
+    verificationLevel: 'FULL_READBACK_SHA256',
+    manifestDigest: result.manifestDigest,
+    manifestCiphertextDigest: result.manifestCiphertextDigest,
+    manifest,
+    manifestTruncated,
+    objects: backupObjectsManifest(result),
+    objectsTruncated: false,
+    summary: result.summary,
+    repositoryRoot,
+    ...(result.descriptor?.encryption !== undefined ? {
+      encrypted: result.descriptor.encrypted,
+      encryption: result.descriptor.encryption,
+    } : {}),
+    ...(result.descriptor?.targetSubdirectory !== undefined
+      ? { targetSubdirectory: result.descriptor.targetSubdirectory } : {}),
+  };
+}
+
+/**
+ * 备份批次对象白名单：供中心持久化 backup_sets.objects_json 并约束
+ * 只允许下载白名单内的对象。id 为仓库内对象相对路径（objectRef 或版本
+ * 相对路径）；digest 一律密文摘要 ciphertextDigest；明文对象标记 kind。
+ */
+export function backupObjectsManifest(result) {
+  const descriptor = result.descriptor || {};
+  const objects = [];
+  const push = (id, fields) => {
+    if (objects.some((item) => item.id === id)) return;
+    objects.push({ id, ...fields });
+  };
+  push(`versions/${descriptor.versionId}/descriptor.json`, {
+    name: 'descriptor.json',
+    path: `versions/${descriptor.versionId}/descriptor.json`,
+    kind: 'descriptor',
+  });
+  if (descriptor.manifest?.objectRef) {
+    push(descriptor.manifest.objectRef, {
+      name: 'manifest.json',
+      path: descriptor.manifest.objectRef,
+      kind: 'manifest',
+      ...(descriptor.manifest.ciphertextDigest
+        ? { sha256: descriptor.manifest.ciphertextDigest } : {}),
+      ...(Number.isSafeInteger(descriptor.manifest.ciphertextSize)
+        ? { sizeBytes: descriptor.manifest.ciphertextSize } : {}),
+    });
+  }
+  if (descriptor.manifest?.archivePath && !descriptor.manifest?.objectRef) {
+    push(`versions/${descriptor.versionId}/${descriptor.manifest.archivePath}`, {
+      name: descriptor.manifest.archivePath,
+      path: `versions/${descriptor.versionId}/${descriptor.manifest.archivePath}`,
+      kind: 'plaintext',
+      ...(descriptor.manifest.plaintextDigest
+        ? { sha256: descriptor.manifest.plaintextDigest } : {}),
+      ...(Number.isSafeInteger(descriptor.manifest.plaintextSize)
+        ? { sizeBytes: descriptor.manifest.plaintextSize } : {}),
+    });
+  }
+  for (const entry of result.manifest.entries || []) {
+    if (entry.type !== 'file') continue;
+    if (entry.objectRef) {
+      push(entry.objectRef, {
+        name: entry.objectRef.split('/').pop(),
+        path: entry.objectRef,
+        kind: 'object',
+        ...(entry.ciphertextDigest ? { sha256: entry.ciphertextDigest } : {}),
+        ...(Number.isSafeInteger(entry.ciphertextSize) ? { sizeBytes: entry.ciphertextSize } : {}),
+      });
+    } else if (entry.archivePath) {
+      push(`versions/${descriptor.versionId}/${entry.archivePath}`, {
+        name: entry.archivePath,
+        path: `versions/${descriptor.versionId}/${entry.archivePath}`,
+        kind: 'plaintext',
+        ...(entry.plaintextDigest ? { sha256: entry.plaintextDigest } : {}),
+        ...(Number.isSafeInteger(entry.size) ? { sizeBytes: entry.size } : {}),
+      });
+    }
+  }
+  return objects;
+}
+
+export function sourceFingerprint(entries) {
+  const hash = createHash('sha256');
+  hash.update('discovery-fingerprint/v2\0');
+  for (const entry of entries) {
+    if (entry.type === 'directory') {
+      hash.update(JSON.stringify(['directory', entry.path, entry.mode, entry.mtimeMs]));
+      hash.update('\0');
+      continue;
+    }
+    if (entry.type !== 'file') continue;
+    const stat = entry.scanStat;
+    if (!stat) continue;
+    hash.update(JSON.stringify([
+      entry.path, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs, stat.mode,
+    ]));
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+export function emptyFilterStats() {
+  return {
+    discoveredFileCount: 0,
+    includedFileCount: 0,
+    excludedIncludeCount: 0,
+    excludedExcludeCount: 0,
+    excludedDirectoryCount: 0,
+    oversizedFileCount: 0,
+    oversizedBytes: 0,
+    unstableFileCount: 0,
+    unstableBytes: 0,
+    nextStableAtMs: null,
+  };
+}
+
+export async function scanSourceInventory(sourcePaths, sourceRoots, excludedRoots, limits = {}) {
+  const filters = normalizeFilters(limits.filters);
+  const include = filters.include.map(compileGlob);
+  const exclude = filters.exclude.map(compileGlob);
+  const stableWindowMs = limits.stableWindowMs ?? filters.stableWindowMs;
+  if (!Number.isSafeInteger(stableWindowMs) || stableWindowMs < 0 || stableWindowMs > 86_400_000) {
+    throw new AgentError('INVALID_CONFIG', 'stableWindowMs 必须在 0..86400000 之间');
+  }
+  const stats = emptyFilterStats();
+  const entries = [];
+  const seen = new Set();
+  let totalBytes = 0;
+  for (const input of sourcePaths) {
+    const { source, root } = await canonicalSource(input, sourceRoots);
+    for (const excluded of excludedRoots) {
+      if (isWithin(source, excluded) || isWithin(excluded, source)) {
+        throw new AgentError('UNSAFE_SOURCE_OVERLAP', `源路径与 Agent 私有/仓库/恢复目录重叠: ${source}`);
+      }
+    }
+    const initial = await lstat(source);
+    const relativeBase = path.relative(root, source).split(path.sep).filter(Boolean).join('/') || path.basename(source);
+    assertRelativePath(relativeBase, '源相对路径');
+    const filterBase = initial.isDirectory() ? '' : path.basename(source);
+    const stack = [{ absolute: source, relative: relativeBase, filterRelative: filterBase }];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      const stat = await lstat(current.absolute);
+      if (stat.isSymbolicLink()) throw new AgentError('SYMLINK_NOT_ALLOWED', `拒绝备份符号链接: ${current.absolute}`);
+      if (stat.isDirectory()) {
+        // Excluding a directory prunes its complete subtree. Include patterns do
+        // not prune directories because a later child may still match.
+        if (current.filterRelative && exclude.some((matches) => matches(current.filterRelative))) {
+          stats.excludedDirectoryCount += 1;
+          continue;
+        }
+        if (seen.has(current.relative)) throw new AgentError('PATH_CONFLICT', `多个源映射到相同路径: ${current.relative}`);
+        seen.add(current.relative);
+        entries.push({
+          type: 'directory',
+          path: current.relative,
+          mode: stat.mode & 0o777,
+          mtimeMs: stat.mtimeMs,
+        });
+        const children = await readdir(current.absolute, { withFileTypes: true });
+        children.sort((a, b) => Buffer.from(a.name).compare(Buffer.from(b.name)));
+        for (let index = children.length - 1; index >= 0; index -= 1) {
+          const child = children[index];
+          const absolute = path.join(current.absolute, child.name);
+          const relative = `${current.relative}/${child.name}`;
+          const filterRelative = current.filterRelative ? `${current.filterRelative}/${child.name}` : child.name;
+          assertRelativePath(relative, '源相对路径');
+          assertRelativePath(filterRelative, '过滤相对路径');
+          if (child.isSymbolicLink()) throw new AgentError('SYMLINK_NOT_ALLOWED', `拒绝备份符号链接: ${absolute}`);
+          stack.push({ absolute, relative, filterRelative });
+        }
+      } else if (stat.isFile()) {
+        stats.discoveredFileCount += 1;
+        if (!include.some((matches) => matches(current.filterRelative))) {
+          stats.excludedIncludeCount += 1;
+          continue;
+        }
+        if (exclude.some((matches) => matches(current.filterRelative))) {
+          stats.excludedExcludeCount += 1;
+          continue;
+        }
+        if (filters.maxFileSizeBytes !== null && stat.size > filters.maxFileSizeBytes) {
+          stats.oversizedFileCount += 1;
+          stats.oversizedBytes += stat.size;
+          continue;
+        }
+        if (stableWindowMs > 0) {
+          const now = typeof limits.now === 'function' ? limits.now() : (limits.now ?? Date.now());
+          const stableAt = stat.mtimeMs + stableWindowMs;
+          if (now < stableAt) {
+            stats.unstableFileCount += 1;
+            stats.unstableBytes += stat.size;
+            stats.nextStableAtMs = stats.nextStableAtMs === null ? stableAt : Math.min(stats.nextStableAtMs, stableAt);
+            continue;
+          }
+        }
+        stats.includedFileCount += 1;
+        totalBytes += stat.size;
+        if (Number.isSafeInteger(limits.maxFiles) && stats.includedFileCount > limits.maxFiles) {
+          throw new AgentError('SCAN_BUDGET_EXCEEDED', `扫描文件数超过上限 ${limits.maxFiles}`);
+        }
+        if (Number.isSafeInteger(limits.maxBytes) && totalBytes > limits.maxBytes) {
+          throw new AgentError('SCAN_BUDGET_EXCEEDED', `扫描字节数超过上限 ${limits.maxBytes}`);
+        }
+        if (seen.has(current.relative)) throw new AgentError('PATH_CONFLICT', `多个源映射到相同路径: ${current.relative}`);
+        seen.add(current.relative);
+        entries.push({
+          type: 'file',
+          path: current.relative,
+          filterPath: current.filterRelative,
+          mode: stat.mode & 0o777,
+          mtimeMs: stat.mtimeMs,
+          absolute: current.absolute,
+          scanStat: stat,
+        });
+      } else {
+        throw new AgentError('UNSUPPORTED_SOURCE_TYPE', `只支持普通文件和目录: ${current.absolute}`);
+      }
+    }
+  }
+  entries.sort((a, b) => Buffer.from(a.path).compare(Buffer.from(b.path)));
+  return { entries, stats, filters: { ...filters, stableWindowMs } };
+}
+
+// Preserve the original programmable API for callers that only need entries.
+export async function scanSources(sourcePaths, sourceRoots, excludedRoots, limits = {}) {
+  return (await scanSourceInventory(sourcePaths, sourceRoots, excludedRoots, limits)).entries;
+}
+
+async function backupFile(provider, entry, dek, baseContext, stabilityMs) {
+  const observed = await lstat(entry.absolute);
+  if (observed.isSymbolicLink() || !observed.isFile()) throw new AgentError('SOURCE_CHANGED', `源文件类型改变: ${entry.absolute}`);
+  assertStableStat(entry.scanStat, observed, entry.absolute);
+  if (stabilityMs > 0) {
+    await sleep(stabilityMs);
+    const afterWindow = await lstat(entry.absolute);
+    assertStableStat(observed, afterWindow, entry.absolute);
+  }
+  await assertNoSymlinkComponents(entry.absolute);
+  if (typeof provider.assertSpoolCapacity === 'function') await provider.assertSpoolCapacity(entry.scanStat.size + 1024);
+  else if (typeof provider.assertCapacity === 'function') await provider.assertCapacity(entry.scanStat.size + 1024);
+  let handle;
+  let input;
+  try {
+    handle = await open(entry.absolute, regularFileOpenFlags(), 0);
+    const before = await handle.stat();
+    if (!before.isFile()) throw new AgentError('SOURCE_CHANGED', `源不再是普通文件: ${entry.absolute}`);
+    assertStableStat(entry.scanStat, before, entry.absolute);
+    const context = encryptionContext({ ...baseContext, role: 'file', relativePath: entry.path });
+    input = handle.createReadStream({ autoClose: false, start: 0 });
+    const receipt = await provider.encryptObject({
+      input,
+      dek,
+      context,
+    });
+    const after = await handle.stat();
+    const current = await lstat(entry.absolute);
+    assertStableStat(before, after, entry.absolute);
+    assertStableStat(after, current, entry.absolute);
+    if (receipt.plaintextSize !== before.size) {
+      throw new AgentError('SOURCE_CHANGED', `源文件读取字节数变化: ${entry.absolute}`);
+    }
+    return {
+      entry: {
+        type: 'file',
+        path: entry.path,
+        size: before.size,
+        mode: entry.mode,
+        mtimeMs: entry.mtimeMs,
+        plaintextDigest: receipt.plaintextDigest,
+        ciphertextDigest: receipt.ciphertextDigest,
+        ciphertextSize: receipt.ciphertextSize,
+        objectRef: receipt.objectRef,
+      },
+      // Cloud providers keep the sealed local object until the whole run has
+      // been frozen into a plan. It is never copied into the plaintext manifest.
+      receipt,
+    };
+  } finally {
+    input?.destroy();
+    await handle?.close().catch(() => {});
+  }
+}
+
+async function backupPlaintextFile(provider, entry, baseContext, stabilityMs) {
+  const observed = await lstat(entry.absolute);
+  if (observed.isSymbolicLink() || !observed.isFile()) throw new AgentError('SOURCE_CHANGED', `源文件类型改变: ${entry.absolute}`);
+  assertStableStat(entry.scanStat, observed, entry.absolute);
+  if (stabilityMs > 0) {
+    await sleep(stabilityMs);
+    const afterWindow = await lstat(entry.absolute);
+    assertStableStat(observed, afterWindow, entry.absolute);
+  }
+  await assertNoSymlinkComponents(entry.absolute);
+  if (typeof provider.assertSpoolCapacity === 'function') await provider.assertSpoolCapacity(entry.scanStat.size + 1024);
+  else if (typeof provider.assertCapacity === 'function') await provider.assertCapacity(entry.scanStat.size + 1024);
+  const archivePath = `files/${entry.path}`;
+  validateBackupEntryName(archivePath);
+  let handle;
+  let input;
+  try {
+    handle = await open(entry.absolute, regularFileOpenFlags(), 0);
+    const before = await handle.stat();
+    if (!before.isFile()) throw new AgentError('SOURCE_CHANGED', `源不再是普通文件: ${entry.absolute}`);
+    assertStableStat(entry.scanStat, before, entry.absolute);
+    input = handle.createReadStream({ autoClose: false, start: 0 });
+    const receipt = await provider.storePlaintextObject({
+      input,
+      context: { ...baseContext, role: 'file', relativePath: entry.path },
+      archivePath,
+      maxBytes: before.size,
+    });
+    const after = await handle.stat();
+    const current = await lstat(entry.absolute);
+    assertStableStat(before, after, entry.absolute);
+    assertStableStat(after, current, entry.absolute);
+    if (receipt.plaintextSize !== before.size) {
+      throw new AgentError('SOURCE_CHANGED', `源文件读取字节数变化: ${entry.absolute}`);
+    }
+    return {
+      entry: {
+        type: 'file',
+        path: entry.path,
+        size: before.size,
+        mode: entry.mode,
+        mtimeMs: entry.mtimeMs,
+        plaintextDigest: receipt.plaintextDigest,
+        archivePath,
+      },
+      receipt,
+    };
+  } finally {
+    input?.destroy();
+    await handle?.close().catch(() => {});
+  }
+}
+
+function validateManifestEntries(entries) {
+  const byPath = new Map();
+  for (const entry of entries) {
+    if (!entry || !['file', 'directory'].includes(entry.type)) throw new AgentError('INVALID_FORMAT', '清单包含未知条目类型');
+    assertRelativePath(entry.path, '清单路径');
+    if (byPath.has(entry.path)) throw new AgentError('INVALID_FORMAT', `清单路径重复: ${entry.path}`);
+    byPath.set(entry.path, entry);
+    if (!Number.isInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o777
+      || !Number.isFinite(entry.mtimeMs) || !Number.isFinite(new Date(entry.mtimeMs).getTime())) {
+      throw new AgentError('INVALID_FORMAT', `清单权限或修改时间无效: ${entry.path}`);
+    }
+    if (entry.type === 'file') {
+      if (!Number.isSafeInteger(entry.size) || entry.size < 0 || !/^sha256:[0-9a-f]{64}$/.test(entry.plaintextDigest)) {
+        throw new AgentError('INVALID_FORMAT', `文件清单大小或摘要无效: ${entry.path}`);
+      }
+    }
+  }
+  for (const entry of byPath.values()) {
+    const segments = entry.path.split('/');
+    for (let index = 1; index < segments.length; index += 1) {
+      const parent = byPath.get(segments.slice(0, index).join('/'));
+      if (parent?.type === 'file') throw new AgentError('INVALID_FORMAT', '清单存在文件/目录路径冲突');
+    }
+  }
+  return byPath;
+}
+
+function descriptorEncryption(descriptor) {
+  const hasAlgorithm = Object.hasOwn(descriptor || {}, 'encryption');
+  const hasFlag = Object.hasOwn(descriptor || {}, 'encrypted');
+  // Every pre-optional-encryption descriptor was AES-256-GCM. Only the exact
+  // absence of both fields selects that legacy interpretation.
+  if (!hasAlgorithm && !hasFlag) return 'AES-256-GCM';
+  if (!hasAlgorithm || !hasFlag || typeof descriptor.encrypted !== 'boolean'
+    || !['none', 'AES-256-GCM'].includes(descriptor.encryption)
+    || descriptor.encrypted !== (descriptor.encryption === 'AES-256-GCM')) {
+    throw new AgentError('INVALID_FORMAT', '描述符 encryption/encrypted 标志缺失、矛盾或不受支持');
+  }
+  return descriptor.encryption;
+}
+
+function assertManifestEncryption(manifest, descriptor) {
+  if (Object.hasOwn(descriptor, 'encryption') || Object.hasOwn(descriptor, 'encrypted')) {
+    if (manifest.encryption !== descriptor.encryption || manifest.encrypted !== descriptor.encrypted) {
+      throw new AgentError('INVALID_FORMAT', '清单与描述符加密模式不一致');
+    }
+  } else if (manifest.encryption !== undefined || manifest.encrypted !== undefined) {
+    throw new AgentError('INVALID_FORMAT', '旧 AES 描述符不得搭配带加密标志的新清单');
+  }
+}
+
+function parseManifestBytes(bytes, versionId, descriptor) {
+  if (descriptor.manifest.manifestDigest !== descriptor.manifestDigest) {
+    throw new AgentError('INVALID_FORMAT', '描述符清单摘要不一致');
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(bytes.toString('utf8'));
+  } catch (error) {
+    throw new AgentError('INVALID_FORMAT', '清单不是有效 JSON', { cause: error });
+  }
+  if (manifest.format !== 'backup-format/1' || manifest.versionId !== versionId || manifest.runId !== descriptor.runId) {
+    throw new AgentError('INVALID_FORMAT', '清单版本身份不匹配');
+  }
+  if (manifest.nodeId !== descriptor.nodeId || manifest.taskId !== descriptor.taskId || manifest.createdAt !== descriptor.createdAt) {
+    throw new AgentError('INVALID_FORMAT', '清单 node/task/时间上下文不匹配');
+  }
+  if (!Array.isArray(manifest.entries)) throw new AgentError('INVALID_FORMAT', '清单 entries 必须是数组');
+  assertManifestEncryption(manifest, descriptor);
+  validateManifestEntries(manifest.entries);
+  return manifest;
+}
+
+function manifestSummary(manifest) {
+  let sizeBytes = 0;
+  let fileCount = 0;
+  let directoryCount = 0;
+  for (const entry of manifest.entries) {
+    if (entry.type === 'directory') directoryCount += 1;
+    else {
+      fileCount += 1;
+      sizeBytes += entry.size;
+    }
+  }
+  return {
+    fileCount,
+    directoryCount,
+    sizeBytes,
+    objectCount: fileCount + 1,
+    consistency: manifest.consistency || 'BEST_EFFORT',
+    filterStats: { ...emptyFilterStats(), ...(manifest.filterStats || {}) },
+    sourceFingerprint: manifest.sourceFingerprint || null,
+  };
+}
+
+function verifiedVersionResult(descriptor, manifest, summary, manifestCiphertextDigest = null) {
+  if (descriptor.fileCount !== summary.fileCount || descriptor.sizeBytes !== summary.sizeBytes) {
+    throw new AgentError('CHECKSUM_MISMATCH', '描述符统计与真实清单不匹配');
+  }
+  return {
+    versionId: descriptor.versionId,
+    runId: descriptor.runId,
+    nodeId: descriptor.nodeId,
+    taskId: descriptor.taskId,
+    createdAt: descriptor.createdAt,
+    sizeBytes: summary.sizeBytes,
+    fileCount: summary.fileCount,
+    manifestDigest: descriptor.manifestDigest,
+    manifestCiphertextDigest,
+    verification: '强核验',
+    verificationLevel: 'FULL_READBACK_SHA256',
+    summary,
+    manifest,
+    descriptor,
+  };
+}
+
+async function verifyPlaintextDescriptor(provider, descriptor, versionId, operationContext) {
+  if (descriptor.wrappedKey !== undefined || descriptor.manifest.objectRef !== undefined
+    || descriptor.manifest.ciphertextDigest !== undefined || descriptor.manifest.ciphertextSize !== undefined
+    || descriptor.manifest.archivePath !== 'manifest.json'
+    || descriptor.manifest.plaintextDigest !== descriptor.manifestDigest
+    || !Number.isSafeInteger(descriptor.manifest.plaintextSize) || descriptor.manifest.plaintextSize < 0
+    || descriptor.manifest.plaintextSize > MAX_MANIFEST_BYTES) {
+    throw new AgentError('INVALID_FORMAT', '明文描述符包含密钥/密文字段或清单坐标无效');
+  }
+  const manifestObject = await provider.readPlaintextObjectToBuffer({
+    runId: versionId,
+    archivePath: 'manifest.json',
+    expectedDigest: descriptor.manifestDigest,
+    expectedSize: descriptor.manifest.plaintextSize,
+    maxBytes: MAX_MANIFEST_BYTES,
+    operationContext,
+  });
+  if (manifestObject.plaintextDigest !== descriptor.manifestDigest) {
+    throw new AgentError('CHECKSUM_MISMATCH', '明文清单 SHA-256 与描述符不匹配');
+  }
+  const manifest = parseManifestBytes(manifestObject.value, versionId, descriptor);
+  const archivePaths = new Set(['descriptor.json', 'manifest.json']);
+  for (const entry of manifest.entries) {
+    if (entry.type !== 'file') continue;
+    if (typeof entry.archivePath !== 'string' || entry.archivePath !== `files/${entry.path}`
+      || entry.objectRef !== undefined || entry.ciphertextDigest !== undefined || entry.ciphertextSize !== undefined) {
+      throw new AgentError('INVALID_FORMAT', `明文清单条目映射无效: ${entry.path}`);
+    }
+    validateBackupEntryName(entry.archivePath);
+    if (archivePaths.has(entry.archivePath)) throw new AgentError('INVALID_FORMAT', `ZIP 明文条目冲突: ${entry.archivePath}`);
+    archivePaths.add(entry.archivePath);
+    const verification = await provider.verifyPlaintextObject({
+      runId: versionId,
+      archivePath: entry.archivePath,
+      expectedDigest: entry.plaintextDigest,
+      expectedSize: entry.size,
+      maxBytes: entry.size,
+      operationContext,
+    });
+    if (verification.plaintextDigest !== entry.plaintextDigest || verification.plaintextSize !== entry.size) {
+      throw new AgentError('CHECKSUM_MISMATCH', `ZIP 明文文件完整核验失败: ${entry.path}`);
+    }
+  }
+  return verifiedVersionResult(descriptor, manifest, manifestSummary(manifest));
+}
+
+async function verifyDescriptor(provider, masterKey, descriptor, expectedVersionId, operationContext = null) {
+  if (!descriptor || descriptor.format !== 'backup-descriptor/1') throw new AgentError('INVALID_FORMAT', '不支持的版本描述符');
+  const versionId = assertVersionId(descriptor.versionId);
+  if (expectedVersionId !== undefined && versionId !== expectedVersionId) throw new AgentError('INVALID_FORMAT', '描述符 versionId 不匹配');
+  if (descriptor.runId !== versionId) throw new AgentError('INVALID_FORMAT', '描述符 runId 必须等于 versionId');
+  if (!descriptor.manifest || descriptor.manifestDigest !== descriptor.manifest.manifestDigest) {
+    throw new AgentError('INVALID_FORMAT', '描述符清单摘要不一致');
+  }
+  const encryption = descriptorEncryption(descriptor);
+  if (encryption === 'none') return verifyPlaintextDescriptor(provider, descriptor, versionId, operationContext);
+  const baseContext = {
+    nodeId: descriptor.nodeId,
+    taskId: descriptor.taskId,
+    runId: descriptor.runId,
+    versionId,
+  };
+  const manifestContext = encryptionContext({ ...baseContext, role: 'manifest', relativePath: '' });
+  const dek = unwrapDataKey(masterKey, descriptor.wrappedKey, manifestContext, descriptor.manifestDigest);
+  try {
+    const manifestObject = await provider.decryptObjectToBuffer({
+      dek,
+      context: manifestContext,
+      objectRef: descriptor.manifest.objectRef,
+      expectedDigest: descriptor.manifest.ciphertextDigest,
+      expectedSize: descriptor.manifest.ciphertextSize,
+      maxPlaintextBytes: MAX_MANIFEST_BYTES,
+      operationContext,
+    });
+    if (manifestObject.plaintextDigest !== descriptor.manifestDigest) {
+      throw new AgentError('CHECKSUM_MISMATCH', '解密清单 SHA-256 与描述符不匹配');
+    }
+    const manifest = parseManifestBytes(manifestObject.value, versionId, descriptor);
+    let sizeBytes = 0;
+    let fileCount = 0;
+    let directoryCount = 0;
+    for (const entry of manifest.entries) {
+      if (entry.type === 'directory') {
+        directoryCount += 1;
+        continue;
+      }
+      fileCount += 1;
+      sizeBytes += entry.size;
+      const context = encryptionContext({ ...baseContext, role: 'file', relativePath: entry.path });
+      const verification = await provider.verifyObject({
+        dek,
+        context,
+        objectRef: entry.objectRef,
+        expectedDigest: entry.ciphertextDigest,
+        expectedSize: entry.ciphertextSize,
+        maxPlaintextBytes: entry.size + 1,
+        operationContext,
+      });
+      if (verification.plaintextDigest !== entry.plaintextDigest || verification.plaintextSize !== entry.size) {
+        throw new AgentError('CHECKSUM_MISMATCH', `文件解密明文核验失败: ${entry.path}`);
+      }
+    }
+    const summary = {
+      fileCount,
+      directoryCount,
+      sizeBytes,
+      objectCount: fileCount + 1,
+      consistency: manifest.consistency || 'BEST_EFFORT',
+      filterStats: { ...emptyFilterStats(), ...(manifest.filterStats || {}) },
+      sourceFingerprint: manifest.sourceFingerprint || null,
+    };
+    if (descriptor.fileCount !== fileCount || descriptor.sizeBytes !== sizeBytes) {
+      throw new AgentError('CHECKSUM_MISMATCH', '描述符统计与真实清单不匹配');
+    }
+    return {
+      versionId,
+      runId: descriptor.runId,
+      nodeId: descriptor.nodeId,
+      taskId: descriptor.taskId,
+      createdAt: descriptor.createdAt,
+      sizeBytes,
+      fileCount,
+      manifestDigest: descriptor.manifestDigest,
+      manifestCiphertextDigest: descriptor.manifest.ciphertextDigest,
+      verification: '强核验',
+      verificationLevel: 'FULL_READBACK_SHA256',
+      summary,
+      manifest,
+      descriptor,
+    };
+  } finally {
+    dek.fill(0);
+  }
+}
+
+const UNRESOLVED_READBACK_CODES = new Set([
+  'VERSION_NOT_FOUND', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE',
+  'PROVIDER_DOWNLOAD_FAILED', 'PROVIDER_OPERATION_RUNNING', 'UNKNOWN_OUTCOME',
+]);
+
+async function cloudReadbackError(provider, runId, error) {
+  if (!supportsProviderCapability(provider, 'backupDraft', 'loadBackupDraft') || !UNRESOLVED_READBACK_CODES.has(error?.code)) return error;
+  const draft = await provider.loadBackupDraft(runId).catch(() => null);
+  const pending = draft?.pendingOperation;
+  if (!pending) return error;
+  return new AgentError('UNKNOWN_OUTCOME', '云端写入已报告，但完整回读尚未确定；保留原操作等待核查', {
+    phase: pending.phase,
+    runId,
+    operationRef: pending.operationRef,
+    planHash: pending.planHash,
+    expiresAt: pending.expiresAt || undefined,
+    sideEffectState: `${pending.phase}_REPORTED_UNVERIFIED`,
+    cause: error,
+  });
+}
+
+async function finishCloudBackup({ provider, masterKey, draft, confirmPlan, afterCommit, replanExpired = false, operationContext = null }) {
+  const descriptor = draft.descriptor;
+  const runId = descriptor.runId;
+  // This method resumes the same persisted draft and wrapped DEK. It never
+  // re-seals source files and never creates a replacement write plan while an
+  // earlier operation is pending/running/unknown.
+  await provider.publishBackupObjects({ runId, confirmPlan, replanExpired, operationContext });
+
+  // No descriptor may appear before every object and the encrypted manifest
+  // have passed a complete remote read/decrypt/gunzip/hash verification.
+  try {
+    await verifyDescriptor(provider, masterKey, descriptor, runId, operationContext);
+  } catch (error) {
+    throw await cloudReadbackError(provider, runId, error);
+  }
+  await provider.markObjectsVerified(runId);
+  let published;
+  try {
+    published = await provider.publishDescriptor(runId, descriptor, { confirmPlan, replanExpired, operationContext });
+  } catch (error) {
+    throw await cloudReadbackError(provider, runId, error);
+  }
+  if (!published) {
+    let winner;
+    try {
+      winner = await verifyDescriptor(provider, masterKey, await provider.readDescriptor(runId, { operationContext }), runId, operationContext);
+    } catch (error) {
+      throw await cloudReadbackError(provider, runId, error);
+    }
+    if (JSON.stringify(winner.descriptor) !== JSON.stringify(draft.descriptor)
+      || winner.nodeId !== draft.descriptor.nodeId || winner.taskId !== draft.descriptor.taskId) {
+      throw new AgentError('RUN_ID_CONFLICT', '同 runId 的已提交版本属于另一份草稿；拒绝认领或清理本地草稿');
+    }
+    await provider.completeBackup(runId, { verifiedCommitted: true });
+    return publicVersion(winner, providerDisplayRoot(provider));
+  }
+  await afterCommit?.({ runId, versionId: runId, phase: 'DESCRIPTOR_COMMITTED' });
+  // A second full pass reads the committed descriptor back from the cloud and
+  // verifies every referenced object again before reporting success.
+  let committed;
+  try {
+    committed = await verifyDescriptor(provider, masterKey, await provider.readDescriptor(runId, { operationContext }), runId, operationContext);
+  } catch (error) {
+    throw await cloudReadbackError(provider, runId, error);
+  }
+  if (JSON.stringify(committed.descriptor) !== JSON.stringify(draft.descriptor)
+    || committed.nodeId !== draft.descriptor.nodeId || committed.taskId !== draft.descriptor.taskId) {
+    throw new AgentError('RUN_ID_CONFLICT', '提交后回读描述符与本次冻结草稿不一致；拒绝认领或清理');
+  }
+  const result = publicVersion(committed, providerDisplayRoot(provider));
+  await provider.completeBackup(runId, { verifiedCommitted: true });
+  return result;
+}
+
+async function backupPlaintextInventory({
+  provider, masterKey, runId, nodeId, taskId, nodeName, storageAccountName, taskName, subdirectory,
+  inventory, createdAt, stabilityMs, operationContext, options,
+}) {
+  const baseContext = { nodeId, taskId, runId, versionId: runId };
+  const entries = [];
+  const stagedObjects = [];
+  const archivePaths = new Set(['descriptor.json', 'manifest.json']);
+  for (const entry of inventory.entries) {
+    if (entry.type === 'directory') {
+      entries.push({ type: 'directory', path: entry.path, mode: entry.mode, mtimeMs: entry.mtimeMs });
+      continue;
+    }
+    const backedUp = await backupPlaintextFile(provider, entry, baseContext, stabilityMs);
+    if (archivePaths.has(backedUp.entry.archivePath)) {
+      throw new AgentError('PATH_CONFLICT', `多个源映射到相同 ZIP 条目: ${backedUp.entry.archivePath}`);
+    }
+    archivePaths.add(backedUp.entry.archivePath);
+    entries.push(backedUp.entry);
+    stagedObjects.push({ ...backedUp.receipt, role: 'file' });
+  }
+  const manifest = {
+    format: 'backup-format/1',
+    encrypted: false,
+    encryption: 'none',
+    versionId: runId,
+    runId,
+    nodeId,
+    taskId,
+    createdAt,
+    consistency: 'BEST_EFFORT',
+    filterStats: inventory.stats,
+    sourceFingerprint: sourceFingerprint(inventory.entries),
+    entries,
+  };
+  const manifestBytes = Buffer.from(JSON.stringify(manifest), 'utf8');
+  if (manifestBytes.length > MAX_MANIFEST_BYTES) throw new AgentError('LIMIT_EXCEEDED', '清单超过 MVP 大小上限');
+  const manifestDigest = `sha256:${createHash('sha256').update(manifestBytes).digest('hex')}`;
+  if (typeof provider.assertSpoolCapacity === 'function') await provider.assertSpoolCapacity(manifestBytes.length + 2048);
+  else if (typeof provider.assertCapacity === 'function') await provider.assertCapacity(manifestBytes.length + 2048);
+  const manifestReceipt = await provider.storePlaintextBuffer({
+    value: manifestBytes,
+    context: { ...baseContext, role: 'manifest', relativePath: '' },
+    archivePath: 'manifest.json',
+    maxBytes: MAX_MANIFEST_BYTES,
+  });
+  if (manifestReceipt.plaintextDigest !== manifestDigest) throw new AgentError('CHECKSUM_MISMATCH', '本地明文清单摘要不一致');
+  const descriptor = {
+    format: 'backup-descriptor/1',
+    encrypted: false,
+    encryption: 'none',
+    versionId: runId,
+    runId,
+    nodeId,
+    taskId,
+    ...(nodeName !== undefined ? { nodeName } : {}),
+    ...(storageAccountName !== undefined ? { storageAccountName } : {}),
+    ...(taskName !== undefined ? { taskName } : {}),
+    targetSubdirectory: subdirectory,
+    createdAt,
+    manifestDigest,
+    manifest: {
+      archivePath: 'manifest.json',
+      plaintextDigest: manifestDigest,
+      plaintextSize: manifestBytes.length,
+      manifestDigest,
+    },
+    fileCount: entries.filter((entry) => entry.type === 'file').length,
+    sizeBytes: entries.reduce((total, entry) => total + (entry.type === 'file' ? entry.size : 0), 0),
+    verification: '强核验',
+    verificationLevel: 'FULL_READBACK_SHA256',
+  };
+  stagedObjects.push({ ...manifestReceipt, role: 'manifest' });
+  const draft = await provider.createBackupDraft({ descriptor, objects: stagedObjects });
+  return finishCloudBackup({
+    provider,
+    masterKey,
+    draft,
+    confirmPlan: options.confirmPlan,
+    afterCommit: options.afterBackupCommit,
+    replanExpired: options.replanExpired === true,
+    operationContext,
+  });
+}
+
+async function verifyVersionUnlocked({ repositoryRoot, masterKey, versionId, provider: injectedProvider, subdirectory = '', operationContext = null }) {
+  assertVersionId(versionId);
+  const key = parseMasterKey(masterKey);
+  const provider = injectedProvider || await openDefaultProvider(repositoryRoot);
+  if (supportsProviderCapability(provider, 'targetNamespace', 'useTargetSubdirectory')) {
+    provider.useTargetSubdirectory(subdirectory);
+  }
+  const descriptor = await provider.readDescriptor(versionId, { operationContext });
+  return verifyDescriptor(provider, key, descriptor, versionId, operationContext);
+}
+
+export async function verifyVersion(options) {
+  const provider = options?.provider;
+  if (options?.operationContext || typeof provider?.createPackageOperation !== 'function') {
+    return verifyVersionUnlocked(options);
+  }
+  const operationContext = provider.createPackageOperation({ runId: options.versionId });
+  try {
+    return await verifyVersionUnlocked({ ...options, operationContext });
+  } finally {
+    await provider.closePackageOperation(operationContext);
+  }
+}
+
+async function directBackupUnlocked(options) {
+  const {
+    runId,
+    sourcePaths,
+    repositoryRoot,
+    nodeId = '',
+    taskId = '',
+    nodeName,
+    storageAccountName,
+    taskName,
+    subdirectory = '',
+    stabilityMs = 0,
+    excludedRoots = [],
+  } = options;
+  assertVersionId(runId);
+  const encrypted = options.encrypted === undefined ? true : options.encrypted;
+  if (typeof encrypted !== 'boolean') throw new AgentError('INVALID_CONFIG', 'encrypted 必须是显式 boolean');
+  const operationContext = options.operationContext || null;
+  if (!Array.isArray(sourcePaths) || sourcePaths.length === 0) throw new AgentError('INVALID_CONFIG', 'sourcePaths 不能为空');
+  if (!Number.isFinite(stabilityMs) || stabilityMs < 0 || stabilityMs > 86_400_000) {
+    throw new AgentError('INVALID_CONFIG', 'stabilityMs 必须在 0..86400000 之间');
+  }
+  const masterKey = parseMasterKey(options.masterKey);
+  const requestedFilters = normalizeFilters(options.filters);
+  const filters = {
+    ...requestedFilters,
+    ...(options.maxFileSizeBytes !== undefined ? { maxFileSizeBytes: options.maxFileSizeBytes } : {}),
+  };
+  const stableWindowMs = options.stableWindowMs ?? filters.stableWindowMs;
+  const roots = await canonicalSourceRoots(options.sourceRoots);
+  let provider = options.provider;
+  if (!provider) {
+    let effectiveRepository = repositoryRoot;
+    if (subdirectory) {
+      assertRelativePath(subdirectory, 'subdirectory');
+      effectiveRepository = safeJoin(repositoryRoot, subdirectory, 'subdirectory');
+    }
+    provider = await openDefaultProvider(effectiveRepository);
+  } else if (subdirectory && !supportsProviderCapability(provider, 'targetNamespace', 'useTargetSubdirectory')) {
+    throw new AgentError('CAPABILITY_UNAVAILABLE', '注入 Provider 的目标命名空间尚未实现；拒绝静默忽略');
+  } else if (subdirectory) {
+    assertRelativePath(subdirectory, 'subdirectory');
+  }
+  if (supportsProviderCapability(provider, 'targetNamespace', 'useTargetSubdirectory')) {
+    provider.useTargetSubdirectory(subdirectory);
+  }
+  if (!encrypted && (!supportsProviderCapability(provider, 'plaintextBackup', 'storePlaintextObject')
+    || typeof provider.readPlaintextObject !== 'function' || !supportsProviderCapability(provider, 'backupDraft', 'createBackupDraft'))) {
+    throw new AgentError('CAPABILITY_UNAVAILABLE', '当前 Provider 不支持明文 ZIP 备份；拒绝静默改用 AES');
+  }
+
+  let committedDescriptor;
+  try {
+    committedDescriptor = await readDescriptorIfPresent(provider, runId, operationContext);
+  } catch (error) {
+    throw await cloudReadbackError(provider, runId, error);
+  }
+  if (committedDescriptor) {
+    let existing;
+    try {
+      existing = await verifyDescriptor(provider, masterKey, committedDescriptor, runId, operationContext);
+    } catch (error) {
+      throw await cloudReadbackError(provider, runId, error);
+    }
+    if (existing.nodeId !== nodeId || existing.taskId !== taskId) {
+      throw new AgentError('RUN_ID_CONFLICT', '同 runId 的已提交版本属于另一节点或任务');
+    }
+    if ((descriptorEncryption(existing.descriptor) === 'AES-256-GCM') !== encrypted) {
+      throw new AgentError('ENCRYPTION_MODE_MISMATCH', '同 runId 已提交版本的加密模式与本次任务不一致；拒绝静默升级或降级');
+    }
+    if (supportsProviderCapability(provider, 'backupDraft', 'loadBackupDraft')) {
+      const localDraft = await provider.loadBackupDraft(runId);
+      if (localDraft && JSON.stringify(localDraft.descriptor) !== JSON.stringify(committedDescriptor)) {
+        throw new AgentError('RUN_ID_CONFLICT', '云盘已提交描述符与本地草稿不一致；拒绝认领或清理');
+      }
+    }
+    await provider.completeBackup?.(runId, { verifiedCommitted: true });
+    return publicVersion(existing, providerDisplayRoot(provider));
+  }
+
+  // A cloud draft is authoritative once it exists. In particular, do not scan
+  // or re-encrypt a changed source after a process restart: that would create a
+  // second DEK/object set for the same runId and risk duplicate cloud writes.
+  if (typeof provider.loadBackupDraft === 'function') {
+    const draft = await provider.loadBackupDraft(runId);
+    if (draft) {
+      if (draft.descriptor?.nodeId !== nodeId || draft.descriptor?.taskId !== taskId) {
+        throw new AgentError('RUN_ID_CONFLICT', '同一 runId 的本地云盘草稿属于不同节点或任务');
+      }
+      if ((descriptorEncryption(draft.descriptor) === 'AES-256-GCM') !== encrypted) {
+        throw new AgentError('ENCRYPTION_MODE_MISMATCH', '同一 runId 的本地草稿加密模式与本次任务不一致');
+      }
+      return finishCloudBackup({
+        provider,
+        masterKey,
+        draft,
+        confirmPlan: options.confirmPlan,
+        afterCommit: options.afterBackupCommit,
+        replanExpired: options.replanExpired === true,
+        operationContext,
+      });
+    }
+  }
+
+  const providerExclusions = provider.exclusionRoots || (provider.root ? [provider.root] : []);
+  const normalizedExclusions = [];
+  for (const excluded of [...excludedRoots, ...providerExclusions]) {
+    if (!excluded) continue;
+    const absolute = path.resolve(excluded);
+    await mkdir(absolute, { recursive: true, mode: 0o700 }).catch(() => {});
+    const canonical = await realpath(absolute).catch(() => absolute);
+    normalizedExclusions.push(canonical);
+  }
+  const inventory = await scanSourceInventory(sourcePaths, roots, normalizedExclusions, {
+    maxFiles: options.maxFiles,
+    maxBytes: options.maxBytes,
+    filters,
+    stableWindowMs,
+    now: options.now,
+  });
+  const candidateFileCount = inventory.stats.discoveredFileCount
+    - inventory.stats.excludedIncludeCount - inventory.stats.excludedExcludeCount;
+  if (candidateFileCount > 0 && inventory.stats.includedFileCount === 0
+    && inventory.stats.oversizedFileCount + inventory.stats.unstableFileCount >= candidateFileCount) {
+    throw new AgentError('NO_ELIGIBLE_FILES', '没有可备份文件：全部候选文件超过大小上限或尚未稳定，未创建空版本');
+  }
+  const scanned = inventory.entries;
+  const createdAt = new Date().toISOString();
+  const baseContext = { nodeId, taskId, runId, versionId: runId };
+  if (!encrypted) {
+    return backupPlaintextInventory({
+      provider,
+      masterKey,
+      runId,
+      nodeId,
+      taskId,
+      nodeName,
+      storageAccountName,
+      taskName,
+      subdirectory,
+      inventory,
+      createdAt,
+      stabilityMs,
+      operationContext,
+      options,
+    });
+  }
+  const dek = randomBytes(32);
+  try {
+    const entries = [];
+    const stagedObjects = [];
+    for (const entry of scanned) {
+      if (entry.type === 'directory') {
+        entries.push({ type: 'directory', path: entry.path, mode: entry.mode, mtimeMs: entry.mtimeMs });
+      } else {
+        const backedUp = await backupFile(provider, entry, dek, baseContext, stabilityMs);
+        entries.push(backedUp.entry);
+        stagedObjects.push({ ...backedUp.receipt, role: 'file' });
+      }
+    }
+    const manifest = {
+      format: 'backup-format/1',
+      encrypted: true,
+      encryption: 'AES-256-GCM',
+      versionId: runId,
+      runId,
+      nodeId,
+      taskId,
+      createdAt,
+      consistency: 'BEST_EFFORT',
+      filterStats: inventory.stats,
+      sourceFingerprint: sourceFingerprint(scanned),
+      entries,
+    };
+    const manifestBytes = Buffer.from(JSON.stringify(manifest), 'utf8');
+    if (manifestBytes.length > MAX_MANIFEST_BYTES) throw new AgentError('LIMIT_EXCEEDED', '清单超过 MVP 大小上限');
+    const manifestDigest = `sha256:${createHash('sha256').update(manifestBytes).digest('hex')}`;
+    if (typeof provider.assertSpoolCapacity === 'function') await provider.assertSpoolCapacity(manifestBytes.length + 2048);
+    else if (typeof provider.assertCapacity === 'function') await provider.assertCapacity(manifestBytes.length + 2048);
+    const manifestContext = encryptionContext({ ...baseContext, role: 'manifest', relativePath: '' });
+    const manifestReceipt = await provider.encryptBuffer({ value: manifestBytes, dek, context: manifestContext });
+    if (manifestReceipt.plaintextDigest !== manifestDigest) throw new AgentError('CHECKSUM_MISMATCH', '本地清单摘要不一致');
+    const descriptor = {
+      format: 'backup-descriptor/1',
+      encrypted: true,
+      encryption: 'AES-256-GCM',
+      versionId: runId,
+      runId,
+      nodeId,
+      taskId,
+      ...(nodeName !== undefined ? { nodeName } : {}),
+      ...(storageAccountName !== undefined ? { storageAccountName } : {}),
+      ...(taskName !== undefined ? { taskName } : {}),
+      targetSubdirectory: subdirectory,
+      createdAt,
+      manifestDigest,
+      manifest: {
+        objectRef: manifestReceipt.objectRef,
+        ciphertextDigest: manifestReceipt.ciphertextDigest,
+        ciphertextSize: manifestReceipt.ciphertextSize,
+        manifestDigest,
+      },
+      wrappedKey: wrapDataKey(masterKey, dek, manifestContext, manifestDigest),
+      fileCount: entries.filter((entry) => entry.type === 'file').length,
+      sizeBytes: entries.reduce((total, entry) => total + (entry.type === 'file' ? entry.size : 0), 0),
+      verification: '强核验',
+      verificationLevel: 'FULL_READBACK_SHA256',
+    };
+
+    if (supportsProviderCapability(provider, 'backupDraft', 'createBackupDraft')) {
+      stagedObjects.push({ ...manifestReceipt, role: 'manifest' });
+      // Persist the complete encrypted draft before the first cloud plan. The
+      // journal contains a wrapped (not plaintext) DEK and sealed object paths.
+      const draft = await provider.createBackupDraft({ descriptor, objects: stagedObjects });
+      return await finishCloudBackup({
+        provider,
+        masterKey,
+        draft,
+        confirmPlan: options.confirmPlan,
+        afterCommit: options.afterBackupCommit,
+        replanExpired: options.replanExpired === true,
+        operationContext,
+      });
+    }
+
+    // No commit marker exists while the first full Provider readback is done.
+    await verifyDescriptor(provider, masterKey, descriptor, runId, operationContext);
+    const published = await provider.publishDescriptor(runId, descriptor, { operationContext });
+    if (!published) {
+      const winner = await verifyDescriptor(provider, masterKey, await provider.readDescriptor(runId, { operationContext }), runId, operationContext);
+      if (winner.nodeId !== nodeId || winner.taskId !== taskId) {
+        throw new AgentError('RUN_ID_CONFLICT', '同 runId 的竞争提交版本属于另一节点或任务');
+      }
+      return publicVersion(winner, providerDisplayRoot(provider));
+    }
+    // Verify the actual committed descriptor and every object once more. Only
+    // this result may be reported as a strong, successful backup version.
+    const committed = await verifyDescriptor(provider, masterKey, await provider.readDescriptor(runId, { operationContext }), runId, operationContext);
+    return publicVersion(committed, providerDisplayRoot(provider));
+  } finally {
+    dek.fill(0);
+  }
+}
+
+export async function directBackup(options) {
+  const provider = options?.provider;
+  if (typeof provider?.acquireBackupLock !== 'function') return directBackupUnlocked(options);
+  const runId = assertVersionId(options?.runId);
+  await provider.acquireBackupLock(runId);
+  let operationContext = options.operationContext || null;
+  const ownsOperation = !operationContext && typeof provider.createPackageOperation === 'function';
+  if (ownsOperation) operationContext = provider.createPackageOperation({ runId });
+  try {
+    return await directBackupUnlocked({ ...options, operationContext });
+  } finally {
+    if (ownsOperation) await provider.closePackageOperation(operationContext);
+    await provider.releaseBackupLock(runId);
+  }
+}
+
+async function makeSecureDirectories(root, relative) {
+  if (!relative || relative === '.') return;
+  let current = root;
+  for (const segment of relative.split('/')) {
+    assertRelativePath(segment, '恢复目录段');
+    current = path.join(current, segment);
+    const stat = await pathLstat(current);
+    if (stat) {
+      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new AgentError('UNSAFE_PATH', '恢复父目录包含符号链接或非目录');
+    } else {
+      await mkdir(current, { mode: 0o700 });
+    }
+  }
+}
+
+export const RESTORE_RECEIPT_FILE = '.yidongyunpan-restore-receipt.json';
+const RESTORE_RECEIPT_FORMAT = 'restore-receipt/2';
+const RESTORE_MTIME_TOLERANCE_MS = 0.001;
+
+function restoreReceiptMac(masterKey, receipt) {
+  const payload = JSON.stringify({
+    format: receipt.format,
+    commandId: receipt.commandId,
+    versionId: receipt.versionId,
+    targetPath: receipt.targetPath,
+    manifestDigest: receipt.manifestDigest,
+    preparedAt: receipt.preparedAt,
+  });
+  const key = Buffer.from(hkdfSync(
+    'sha256', masterKey, 'yidongyunpan/restore-receipt/2', 'restore-ownership-authentication', 32,
+  ));
+  try {
+    return createHmac('sha256', key).update(payload, 'utf8').digest('hex');
+  } finally {
+    key.fill(0);
+  }
+}
+
+function assertAuthenticatedReceipt(masterKey, receipt) {
+  if (typeof receipt.mac !== 'string' || !/^[0-9a-f]{64}$/.test(receipt.mac)) {
+    throw new AgentError('TARGET_EXISTS', '恢复目标所有权凭据缺少有效认证码；拒绝覆盖');
+  }
+  const expected = Buffer.from(restoreReceiptMac(masterKey, receipt), 'hex');
+  const actual = Buffer.from(receipt.mac, 'hex');
+  if (!timingSafeEqual(expected, actual)) {
+    throw new AgentError('TARGET_EXISTS', '恢复目标所有权凭据认证失败；拒绝覆盖');
+  }
+}
+
+function assertRestoredMetadata(stat, entry, relative) {
+  const expectedMtimeMs = new Date(entry.mtimeMs).getTime();
+  if ((stat.mode & 0o777) !== entry.mode
+    || !Number.isFinite(expectedMtimeMs)
+    || Math.abs(stat.mtimeMs - expectedMtimeMs) > RESTORE_MTIME_TOLERANCE_MS) {
+    throw new AgentError('RESTORE_CONTENT_MISMATCH', `已发布恢复权限或修改时间发生变化: ${relative}`);
+  }
+}
+
+function restoreResult(verified, provider, destination, targetPath, resumed) {
+  return {
+    ...publicVersion(verified, providerDisplayRoot(provider)),
+    status: 'PENDING_REVIEW',
+    reviewStatus: '待人工复核',
+    restoredPath: destination,
+    targetPath,
+    resumed,
+  };
+}
+
+async function resumePublishedRestore({ destination, commandId, targetPath, verified, provider, masterKey }) {
+  const receiptPath = path.join(destination, RESTORE_RECEIPT_FILE);
+  const receiptStat = await pathLstat(receiptPath);
+  if (!receiptStat?.isFile() || receiptStat.isSymbolicLink()) {
+    throw new AgentError('TARGET_EXISTS', '恢复目标已存在且没有可验证的本命令所有权凭据；拒绝覆盖');
+  }
+  let receipt;
+  try {
+    receipt = await readJson(receiptPath, { missing: null, maxBytes: 64 * 1024 });
+  } catch (error) {
+    throw new AgentError('TARGET_EXISTS', '恢复目标所有权凭据不可读；拒绝覆盖', { cause: error });
+  }
+  if (receipt?.format !== RESTORE_RECEIPT_FORMAT
+    || receipt.commandId !== commandId
+    || receipt.versionId !== verified.versionId
+    || receipt.targetPath !== targetPath
+    || receipt.manifestDigest !== verified.manifestDigest
+    || typeof receipt.preparedAt !== 'string') {
+    throw new AgentError('TARGET_EXISTS', '恢复目标不属于当前命令或版本；拒绝覆盖');
+  }
+  assertAuthenticatedReceipt(masterKey, receipt);
+  const rootStat = await pathLstat(destination);
+  if (!rootStat?.isDirectory() || rootStat.isSymbolicLink()) {
+    throw new AgentError('RESTORE_CONTENT_MISMATCH', '已发布恢复根目录类型发生变化');
+  }
+  const expected = new Map(verified.manifest.entries.map((entry) => [entry.path, entry]));
+  const implicitDirectories = new Set();
+  for (const relative of expected.keys()) {
+    const segments = relative.split('/');
+    for (let index = 1; index < segments.length; index += 1) {
+      const parent = segments.slice(0, index).join('/');
+      if (!expected.has(parent)) implicitDirectories.add(parent);
+    }
+  }
+  const seen = new Set();
+  const stack = [''];
+  while (stack.length > 0) {
+    const relativeDirectory = stack.pop();
+    const absoluteDirectory = relativeDirectory ? safeJoin(destination, relativeDirectory, '已发布恢复目录') : destination;
+    const children = await readdir(absoluteDirectory, { withFileTypes: true });
+    for (const child of children) {
+      const relative = relativeDirectory ? `${relativeDirectory}/${child.name}` : child.name;
+      const absolute = path.join(absoluteDirectory, child.name);
+      const stat = await pathLstat(absolute);
+      if (relative === RESTORE_RECEIPT_FILE) {
+        if (!stat?.isFile() || stat.isSymbolicLink()) throw new AgentError('RESTORE_CONTENT_MISMATCH', '恢复所有权凭据类型不安全');
+        seen.add(relative);
+        continue;
+      }
+      const entry = expected.get(relative);
+      if (!entry && implicitDirectories.has(relative) && stat?.isDirectory() && !stat.isSymbolicLink()) {
+        seen.add(relative);
+        stack.push(relative);
+        continue;
+      }
+      if (!entry || !stat || stat.isSymbolicLink()) {
+        throw new AgentError('RESTORE_CONTENT_MISMATCH', `已发布恢复包含未知或符号链接路径: ${relative}`);
+      }
+      if (entry.type === 'directory') {
+        if (!stat.isDirectory()) throw new AgentError('RESTORE_CONTENT_MISMATCH', `已发布恢复目录类型变化: ${relative}`);
+        assertRestoredMetadata(stat, entry, relative);
+        seen.add(relative);
+        stack.push(relative);
+        continue;
+      }
+      if (entry.type !== 'file' || !stat.isFile()) throw new AgentError('RESTORE_CONTENT_MISMATCH', `已发布恢复文件类型变化: ${relative}`);
+      let handle;
+      let input;
+      try {
+        handle = await open(absolute, regularFileOpenFlags());
+        const before = await handle.stat();
+        if (!before.isFile()) throw new AgentError('RESTORE_CONTENT_MISMATCH', `已发布恢复不是普通文件: ${relative}`);
+        assertRestoredMetadata(before, entry, relative);
+        const hash = createHash('sha256');
+        let size = 0;
+        input = handle.createReadStream({ autoClose: false });
+        for await (const chunk of input) {
+          hash.update(chunk);
+          size += chunk.length;
+        }
+        const after = await handle.stat();
+        assertRestoredMetadata(after, entry, relative);
+        if (statSignature(stat) !== statSignature(before)
+          || statSignature(before) !== statSignature(after)
+          || size !== entry.size
+          || `sha256:${hash.digest('hex')}` !== entry.plaintextDigest) {
+          throw new AgentError('RESTORE_CONTENT_MISMATCH', `已发布恢复内容发生变化: ${relative}`);
+        }
+      } catch (error) {
+        if (error instanceof AgentError) throw error;
+        throw new AgentError('RESTORE_CONTENT_MISMATCH', `已发布恢复无法复核: ${relative}`, { cause: error });
+      } finally {
+        input?.destroy();
+        await handle?.close().catch(() => {});
+      }
+      seen.add(relative);
+    }
+  }
+  if (seen.size !== expected.size + implicitDirectories.size + 1
+    || [...expected.keys(), ...implicitDirectories].some((relative) => !seen.has(relative))) {
+    throw new AgentError('RESTORE_CONTENT_MISMATCH', '已发布恢复缺失清单路径或包含额外路径');
+  }
+  return restoreResult(verified, provider, destination, targetPath, true);
+}
+
+async function directRestoreUnlocked(options) {
+  const { repositoryRoot, versionId, restoreRoot, targetPath, commandId } = options;
+  const operationContext = options.operationContext || null;
+  assertVersionId(versionId);
+  assertRelativePath(targetPath, 'targetPath');
+  if (commandId !== undefined && (typeof commandId !== 'string' || !commandId || commandId.length > 200)) {
+    throw new AgentError('INVALID_CONFIG', '恢复 commandId 必须是 1-200 字符字符串');
+  }
+  if (typeof restoreRoot !== 'string' || !path.isAbsolute(restoreRoot)) {
+    throw new AgentError('INVALID_CONFIG', 'AGENT_RESTORE_ROOT 必须是绝对路径');
+  }
+  const masterKey = parseMasterKey(options.masterKey);
+  const provider = options.provider || await openDefaultProvider(repositoryRoot);
+  // This is a mandatory complete read/decrypt/gunzip/hash pass before any
+  // recovery staging directory or destination is created.
+  const verified = await verifyVersion({ provider, masterKey, versionId, subdirectory: options.subdirectory ?? '', operationContext });
+  if (verified.manifest.entries.some((entry) => entry.path === RESTORE_RECEIPT_FILE)) {
+    throw new AgentError('RESTORE_METADATA_CONFLICT', '清单使用了恢复所有权凭据保留文件名');
+  }
+  await mkdir(restoreRoot, { recursive: true, mode: 0o700 });
+  const root = await realpath(restoreRoot);
+  await assertNoSymlinkComponents(root);
+  const destination = safeJoin(root, targetPath, 'targetPath');
+  if (await pathLstat(destination)) {
+    if (commandId) return resumePublishedRestore({ destination, commandId, targetPath, verified, provider, masterKey });
+    throw new AgentError('TARGET_EXISTS', '恢复目标已存在；拒绝覆盖');
+  }
+
+  const parentRelative = path.posix.dirname(targetPath) === '.' ? '' : path.posix.dirname(targetPath);
+  await makeSecureDirectories(root, parentRelative);
+  const parent = path.dirname(destination);
+  const temporary = await mkdtemp(path.join(parent, `.${path.basename(destination)}.restore-`), { mode: 0o700 });
+  let published = false;
+  try {
+    const baseContext = {
+      nodeId: verified.nodeId,
+      taskId: verified.taskId,
+      runId: verified.runId,
+      versionId,
+    };
+    // AES versions unwrap a fresh DEK only for this authenticated restore pass.
+    // Plaintext ZIP versions never possess or derive a DEK; their original bytes
+    // are copied into private staging and independently SHA-256 checked again.
+    const dek = descriptorEncryption(verified.descriptor) === 'AES-256-GCM'
+      ? unwrapDataKey(
+        masterKey,
+        verified.descriptor.wrappedKey,
+        encryptionContext({ ...baseContext, role: 'manifest', relativePath: '' }),
+        verified.manifestDigest,
+      )
+      : null;
+    try {
+      const directories = verified.manifest.entries.filter((entry) => entry.type === 'directory')
+        .sort((a, b) => a.path.split('/').length - b.path.split('/').length);
+      for (const entry of directories) {
+        await mkdir(safeJoin(temporary, entry.path, '清单路径'), { recursive: true, mode: 0o700 });
+      }
+      const files = verified.manifest.entries.filter((entry) => entry.type === 'file');
+      for (const entry of files) {
+        const destinationFile = safeJoin(temporary, entry.path, '清单路径');
+        await mkdir(path.dirname(destinationFile), { recursive: true, mode: 0o700 });
+        let handle;
+        let output;
+        try {
+          handle = await open(destinationFile, 'wx', 0o600);
+          output = handle.createWriteStream({ autoClose: false, start: 0 });
+          const receipt = descriptorEncryption(verified.descriptor) === 'none'
+            ? await provider.readPlaintextObject({
+              runId: versionId,
+              archivePath: entry.archivePath,
+              expectedDigest: entry.plaintextDigest,
+              expectedSize: entry.size,
+              output,
+              maxBytes: entry.size,
+              operationContext,
+            })
+            : await provider.decryptObject({
+              dek,
+              context: encryptionContext({ ...baseContext, role: 'file', relativePath: entry.path }),
+              objectRef: entry.objectRef,
+              expectedDigest: entry.ciphertextDigest,
+              expectedSize: entry.ciphertextSize,
+              output,
+              maxPlaintextBytes: entry.size + 1,
+              operationContext,
+            });
+          if (receipt.plaintextDigest !== entry.plaintextDigest || receipt.plaintextSize !== entry.size) {
+            throw new AgentError('CHECKSUM_MISMATCH', `恢复文件明文摘要失败: ${entry.path}`);
+          }
+          await handle.sync();
+        } finally {
+          output?.destroy();
+          await handle?.close().catch(() => {});
+        }
+        await chmod(destinationFile, entry.mode & 0o777);
+        const modified = new Date(entry.mtimeMs);
+        await utimes(destinationFile, modified, modified);
+      }
+      for (const entry of directories.sort((a, b) => b.path.split('/').length - a.path.split('/').length)) {
+        const directory = safeJoin(temporary, entry.path, '清单路径');
+        await chmod(directory, entry.mode & 0o777);
+        const modified = new Date(entry.mtimeMs);
+        await utimes(directory, modified, modified);
+      }
+    } finally {
+      dek?.fill(0);
+    }
+    const restoreReceipt = {
+      format: RESTORE_RECEIPT_FORMAT,
+      commandId: commandId ?? null,
+      versionId,
+      targetPath,
+      manifestDigest: verified.manifestDigest,
+      preparedAt: new Date().toISOString(),
+    };
+    await writeJsonAtomic(path.join(temporary, RESTORE_RECEIPT_FILE), {
+      ...restoreReceipt,
+      mac: restoreReceiptMac(masterKey, restoreReceipt),
+    });
+    if (await pathLstat(destination)) {
+      if (commandId) return resumePublishedRestore({ destination, commandId, targetPath, verified, provider, masterKey });
+      throw new AgentError('TARGET_EXISTS', '恢复目标在恢复期间出现；拒绝覆盖');
+    }
+    await rename(temporary, destination);
+    published = true;
+    await fsyncDirectory(parent);
+    // Test-only dependency injection: a child process uses this exact point to
+    // SIGKILL itself after durable publication and before command completion.
+    await options.afterPublish?.({ destination, commandId: commandId ?? null, versionId });
+    return restoreResult(verified, provider, destination, targetPath, false);
+  } finally {
+    if (!published) await rm(temporary, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export async function directRestore(options) {
+  const provider = options?.provider;
+  if (options?.operationContext || typeof provider?.createPackageOperation !== 'function') {
+    return directRestoreUnlocked(options);
+  }
+  const operationContext = provider.createPackageOperation({ runId: options.versionId });
+  try {
+    return await directRestoreUnlocked({ ...options, operationContext });
+  } finally {
+    await provider.closePackageOperation(operationContext);
+  }
+}

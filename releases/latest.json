@@ -1,0 +1,24 @@
+{
+  "app": "l2-backup",
+  "document": "l2-backup-release-feed/1",
+  "releases": [
+    {
+      "app": "l2-backup",
+      "version": "0.2.26",
+      "arch": "node24-x64",
+      "url": "https://gitee.com/zhpjuyun/l2-backup/raw/main/releases/l2-backup-0.2.26-node24-x64.tar.gz.b64",
+      "sha256": "bf42e2e1d4df59d34d193b86c5958afd78e2f64fac03f90219829bef5f587a9f",
+      "pluginApiVersion": 1,
+      "signature": "BExO6+4SkSPTYlW+I9izOesYK6YaljCXfdsPePDDv1YeKdgHV9QFr2Z6k1wuhD+YZCOSErDll38W3yR9LD+5Dg=="
+    },
+    {
+      "app": "l2-backup",
+      "version": "0.2.26",
+      "arch": "node26-x64",
+      "url": "https://gitee.com/zhpjuyun/l2-backup/raw/main/releases/l2-backup-0.2.26-node26-x64.tar.gz.b64",
+      "sha256": "a52288461c7fcdbae27e94026dc1a8ffb9678a5e0197a5c1cb95a1fe1aae0f4a",
+      "pluginApiVersion": 1,
+      "signature": "Nmr/5ZHW9mUjmcALSZvb2aPWKbMy6reHn+Oh2Mah/8ZB31Vkk40F74EuNB3awb3lSg5y0EitIm5rHbzq7bhaBw=="
+    }
+  ]
+}

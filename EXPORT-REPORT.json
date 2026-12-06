@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-06T02:57:40.421Z",
+  "generatedAt": "2026-12-06T07:43:15.286Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "aa0bdf122b13e3ca6fa30fcdaf8c57c2fbadfb01c692cdd63ec1907024ae818b"
+      "sha256": "bff580ba585b66e07550aa6b5b82802710dd535280db5caa0fb16211a77a9830"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "4af203d7f0ea39451899cc8bb053fa3b6b6caf64b0c5df31150b827bcc8006a3"
+      "sha256": "a82cee718044eb2aef3361dc92f6f7d93af5128bda8dba905ad436a9f99ca170"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -91,8 +91,8 @@
     },
     {
       "path": "admin-prototype/src/components/StorageAccountCreateDialog.vue",
-      "bytes": 9479,
-      "sha256": "c77f088db019ed4699539c85595d04020e1eb76f7409c4b48484b21b3a419c88"
+      "bytes": 9200,
+      "sha256": "3548033f4a4f4a3f2387790332bb591df730e4adfc4174406c801b1b5946eec7"
     },
     {
       "path": "admin-prototype/src/components/StorageAuthorizationDialog.vue",
@@ -251,8 +251,8 @@
     },
     {
       "path": "admin-prototype/src/types/provider.ts",
-      "bytes": 2063,
-      "sha256": "25b2fe6235cb45911a7768b56fa71f9173d83eb14ab1746bb7440f374213c953"
+      "bytes": 1890,
+      "sha256": "4a6f220d66b3fc1f66ffe84e7142d9daac223655951f022806e991ff449a8983"
     },
     {
       "path": "admin-prototype/src/types/setup.ts",
@@ -416,8 +416,8 @@
     },
     {
       "path": "admin-prototype/test/provider-availability.test.mjs",
-      "bytes": 2018,
-      "sha256": "1577aa276db617f0dd727bc093256c89fc16be623b042a8c465685a540dcfc0f"
+      "bytes": 3171,
+      "sha256": "0e2a2d7d3ffbb54ec4ea3e98faca875c0ea540110fa099e2997becf5639d1e0a"
     },
     {
       "path": "admin-prototype/test/provider-catalog.test.mjs",
@@ -426,8 +426,8 @@
     },
     {
       "path": "admin-prototype/test/provider-ui-regression.test.mjs",
-      "bytes": 4181,
-      "sha256": "77d4552745157cc1d0ff419be72ee51ebfb4d2e7cd261f2a03c32b46c6762220"
+      "bytes": 5215,
+      "sha256": "1ae4c0850c8164c1dc5900c65095b791673e35a87033abdeb5dfc19721fa2db4"
     },
     {
       "path": "admin-prototype/test/setup.test.mjs",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "d1ba09e82f05857f927d7c3a6e487c548a6f66ca2c36f3e4249c80fdd4566b73"
+      "sha256": "c68633a19add40b22debfe64fc64015d91edfb8cd5af8747ad3dd18a416d7036"
     },
     {
       "path": "agent/src/agent.js",
@@ -727,7 +727,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "7d07a3beae0838562d819755f18df96eb2c93806a527a7f2b6a421e293975613"
+      "sha256": "4f099bdf4e6a8da796e8e405d72ac89b3919b2c76f2b33943f8bcfa92d308175"
     },
     {
       "path": "server/src/app.js",
@@ -1416,9 +1416,9 @@
     "note": "完整清单仅保存在私有仓库 EXPORT-REPORT.json"
   },
   "excludedDirectories": {
-    "count": 10,
+    "count": 9,
     "reasons": {
-      "generated-sensitive-dependency-or-output-tree": 10
+      "generated-sensitive-dependency-or-output-tree": 9
     }
   },
   "excludedFromPublic": {

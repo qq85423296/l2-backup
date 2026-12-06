@@ -27,17 +27,36 @@ test('generic plugin capabilities do not change availability by naming an auth m
   }
 })
 
-test('explicitly missing capabilities block selection with the server status', () => {
+test('explicitly missing accountCreation capability blocks selection with the server status', () => {
   const noCreation = providerUnavailableReason(provider({ capabilities: { accountCreation: false } }))
   assert.match(noCreation, /不支持创建存储空间/)
   assert.match(noCreation, /已就绪/)
+})
 
-  const noRuntimeAuth = providerUnavailableReason(provider({ status: 'AUTH_REQUIRED', capabilities: { runtimeAuthorized: false } }))
-  assert.match(noRuntimeAuth, /运行时未完成授权/)
-  assert.match(noRuntimeAuth, /待授权/)
+test('enabled providers stay available regardless of authorization runtime state (旧实现反例)', () => {
+  // 旧实现在 enabled 后仍拦截 runtimeAuthorized/directAuthorization=false，
+  // 并因 AUTH_REQUIRED/UNVERIFIED 状态禁选；本组断言对旧实现全部失败。
+  const cases = [
+    { capabilities: { runtimeAuthorized: false }, status: 'READY' },
+    { capabilities: { runtimeAuthorized: false }, status: 'AUTH_REQUIRED' },
+    { capabilities: { directAuthorization: false }, status: 'UNVERIFIED' },
+    { capabilities: { runtimeAuthorized: false, directAuthorization: false }, status: 'AUTH_REQUIRED' },
+    { capabilities: {}, status: 'AUTH_REQUIRED' },
+    { capabilities: {}, status: 'UNVERIFIED' },
+    { capabilities: {}, status: '' },
+  ]
+  for (const overrides of cases) {
+    assert.equal(providerUnavailableReason(provider(overrides)), '', JSON.stringify(overrides))
+  }
+})
 
-  const noDirectAuth = providerUnavailableReason(provider({ capabilities: { directAuthorization: false } }))
-  assert.match(noDirectAuth, /尚未提供授权模块/)
+test('disabled Provider and declared accountCreation=false remain the only selection gates', () => {
+  const disabled = providerUnavailableReason(provider({ enabled: false, capabilities: { runtimeAuthorized: false } }))
+  assert.match(disabled, /尚未启用/)
+  const noCreation = providerUnavailableReason(provider({ enabled: false, capabilities: { accountCreation: false } }))
+  assert.match(noCreation, /尚未启用/)
+  const noCreationEnabled = providerUnavailableReason(provider({ capabilities: { accountCreation: false, runtimeAuthorized: false } }))
+  assert.match(noCreationEnabled, /不支持创建存储空间/)
 })
 
 test('declared-ready capabilities stay available regardless of auth mode', () => {

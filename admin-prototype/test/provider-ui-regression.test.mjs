@@ -64,6 +64,22 @@ test('storage account creation defaults derive from authSchema metadata', () => 
   assert.doesNotMatch(dialog, /selectedProviderId\.value\s*=\s*['"][a-z0-9-]+['"]/)
 })
 
+test('enabled providers stay selectable without runtime-auth gating (旧实现反例)', () => {
+  // 用户规则"只要启动都是开放的，用户都可以使用"：选择门仅剩未启用与
+  // 声明不支持创建。对话框不得再以运行时授权/授权模块能力禁选或误导文案。
+  const dialog = readFileSync(join(root, 'components/StorageAccountCreateDialog.vue'), 'utf8')
+  assert.doesNotMatch(dialog, /运行时未授权/)
+  assert.doesNotMatch(dialog, /待联调/)
+  assert.doesNotMatch(dialog, /runtimeAuthorized=true 时可选/)
+  assert.doesNotMatch(dialog, /运行时已授权的 Provider/)
+  const providerTypes = readFileSync(join(root, 'types/provider.ts'), 'utf8')
+  // providerUnavailableReason 不得引用授权运行时能力做选择门。
+  assert.doesNotMatch(providerTypes, /runtimeAuthorized === false/)
+  assert.doesNotMatch(providerTypes, /directAuthorization === false/)
+  assert.match(providerTypes, /accountCreation === false/)
+  assert.match(providerTypes, /if \(!enabled\)/)
+})
+
 test('browser drawer download entry is capability-driven', () => {
   const drawerPath = join(root, 'components/StorageBrowserDrawer.vue')
   const drawer = readFileSync(drawerPath, 'utf8')

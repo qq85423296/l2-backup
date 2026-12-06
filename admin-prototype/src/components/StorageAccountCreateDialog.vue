@@ -35,14 +35,13 @@ const dialogTitle = computed(() => selectedProvider.value
 const submitText = computed(() => selectedProviderUi.value?.requiresInteractiveAuth ? '创建并开始授权' : '创建存储空间')
 
 function providerStatusText(provider: ProviderItem) {
-  if (!provider.status) return '运行时未授权'
-  return ({ UNVERIFIED: '待联调', READY: '已就绪', AUTH_REQUIRED: '待授权', enabled: '已启用', disabled: '已停用' } as Record<string, string>)[provider.status] || statusLabel(provider.status)
+  return statusLabel(provider.status || '已启用')
 }
 
 function optionLabel(provider: ProviderItem) {
   const base = `${provider.name} · ${provider.id}`
   if (!provider.enabled) return `${base} · 未启用`
-  if (providerUnavailableReason(provider)) return `${base} · ${providerStatusText(provider)}`
+  if (providerUnavailableReason(provider)) return `${base} · 不支持创建`
   return base
 }
 
@@ -77,8 +76,8 @@ async function submit() {
   const provider = selectedProvider.value
   if (!provider) {
     formError.value = noAvailableProvider.value
-      ? '当前没有可创建的 Provider。请查看下拉列表中的未启用或待联调状态。'
-      : '请选择已启用且具备授权运行时能力的 Provider。'
+      ? '当前没有可创建的 Provider。请查看下拉列表中各项的未启用或不支持创建状态。'
+      : '请选择已启用的 Provider。'
     return
   }
   const unavailable = providerUnavailableReason(provider)
@@ -124,20 +123,20 @@ watch(visible, (open) => {
 
 <template>
   <ElDialog v-model="visible" :title="dialogTitle" :width="isMobile ? '94%' : '560px'" :close-on-click-modal="false" :close-on-press-escape="!submitting" :show-close="!submitting" class="storage-create-dialog">
-    <ElAlert v-if="loadingProviders" type="info" :closable="false" show-icon title="正在读取服务端 Provider 目录与运行时能力；不会把目录条目视为已授权。" />
+    <ElAlert v-if="loadingProviders" type="info" :closable="false" show-icon title="正在读取服务端 Provider 目录；选择列表只反映启用状态，实际授权结果以服务端为准。" />
     <ElAlert v-else-if="loadError" type="error" :closable="false" show-icon :title="loadError">
       <template #default><ElButton text type="primary" @click="loadProviders">重试加载目录</ElButton></template>
     </ElAlert>
-    <ElAlert v-else-if="noAvailableProvider" type="warning" :closable="false" show-icon title="当前没有可创建的 Provider。展开 Provider 下拉列表可查看各项的未启用、待联调或运行时未授权状态。" />
+    <ElAlert v-else-if="noAvailableProvider" type="warning" :closable="false" show-icon title="当前没有可创建的 Provider。展开 Provider 下拉列表可查看各项的未启用或不支持创建状态。" />
     <ElAlert v-else-if="selectedUnavailableReason" type="warning" :closable="false" show-icon :title="selectedUnavailableReason" />
     <ElAlert v-else-if="selectedProviderUi?.authUi === 'interactive'" type="info" :closable="false" show-icon :title="`创建待授权账号后，服务端会调用 ${selectedProviderUi.displayName} 的授权模块并返回真实二维码或授权页。只有同一 authId 确认成功后，账号才会激活。`" />
-    <ElAlert v-else-if="selectedProviderUi?.authUi === 'local-runtime'" type="info" :closable="false" show-icon title="该 Provider 使用本地应用授权。仅在服务端返回 enabled=true 且 capabilities.runtimeAuthorized=true 时可选；本页面不生成二维码。" />
+    <ElAlert v-else-if="selectedProviderUi?.authUi === 'local-runtime'" type="info" :closable="false" show-icon title="该 Provider 使用本地应用授权。选择仅代表类型已启用；实际授权由服务端校验，本页面不生成二维码。" />
     <ElAlert v-else-if="selectedProviderUi && !selectedProviderUi.requiresInteractiveAuth" type="info" :closable="false" show-icon title="该 Provider 无需交互授权；账号可用性以服务端校验结果为准。" />
     <ElAlert v-if="formError" type="error" :closable="false" show-icon :title="formError" class="form-alert" />
 
     <ElForm label-position="top" class="create-form" @submit.prevent="submit">
       <ElFormItem label="Provider" for="storage-account-provider" required>
-        <ElSelect id="storage-account-provider" v-model="selectedProviderId" class="full-width" :disabled="submitting" :loading="loadingProviders" placeholder="选择已启用且运行时已授权的 Provider" @change="formError = ''">
+        <ElSelect id="storage-account-provider" v-model="selectedProviderId" class="full-width" :disabled="submitting" :loading="loadingProviders" placeholder="选择已启用的 Provider" @change="formError = ''">
           <ElOption v-for="provider in cloudProviders" :key="provider.id" :label="optionLabel(provider)" :value="provider.id" :disabled="Boolean(providerUnavailableReason(provider))" />
         </ElSelect>
         <div v-if="selectedProvider" class="provider-meta"><span class="code-text">{{ selectedProvider.authMode === 'official-direct' ? '官方直接授权' : selectedProvider.authMode === 'local-app' ? '本地应用授权' : selectedProvider.authMode }}</span><span>{{ providerStatusText(selectedProvider) }}</span></div>

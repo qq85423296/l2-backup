@@ -24,29 +24,26 @@ export interface ProviderItem {
 }
 
 /**
- * Creation is an allow-list decision, not a success prediction. Availability is
- * derived from the type metadata only: an admin-disabled provider is reported
- * with its server status, and only capabilities that are *explicitly* declared
- * missing can block selection. Naming an auth mode never changes availability;
- * the concrete authorization form is resolved by services/provider-catalog.ts,
- * and the server remains the authority for actual authorization outcomes.
+ * Creation is an allow-list decision, not a success prediction. Per the user's
+ * confirmed rule ("只要启动都是开放的，用户都可以使用"), an admin-enabled
+ * provider is always selectable: runtimeAuthorized/directAuthorization/status
+ * (AUTH_REQUIRED/UNVERIFIED/READY) describe the authorization runtime, never
+ * selection eligibility. Only an admin-disabled provider or an explicitly
+ * declared accountCreation===false capability blocks selection. Naming an auth
+ * mode never changes availability; the concrete authorization form is resolved
+ * by services/provider-catalog.ts, and the server remains the authority for
+ * actual authorization outcomes.
  */
 export function providerUnavailableReason(
   provider: Pick<ProviderItem, 'name' | 'enabled' | 'status' | 'authMode' | 'capabilities'>,
 ): string {
   const { name, enabled, status, capabilities } = provider
   if (!enabled) {
-    // 展示服务端真实状态（已停用/待联调等），不吞掉状态词。
+    // 展示服务端真实状态（已停用等），不吞掉状态词。
     return `${name}（${statusLabel(status)}）尚未启用。请由管理员完成配置后再试；当前不能创建存储空间。`
   }
   if (capabilities.accountCreation === false) {
     return `${name} 当前不可用（${statusLabel(status)}）：该存储类型声明不支持创建存储空间。`
-  }
-  if (capabilities.runtimeAuthorized === false) {
-    return `${name} 当前不可用（${statusLabel(status)}）：运行时未完成授权。此页面不会生成二维码或模拟授权成功。`
-  }
-  if (capabilities.directAuthorization === false) {
-    return `${name} 当前不可用（${statusLabel(status)}）：服务端尚未提供授权模块。`
   }
   return ''
 }

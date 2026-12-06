@@ -41,7 +41,6 @@ function providerStatusText(provider: ProviderItem) {
 function optionLabel(provider: ProviderItem) {
   const base = `${provider.name} · ${provider.id}`
   if (!provider.enabled) return `${base} · 未启用`
-  if (providerUnavailableReason(provider)) return `${base} · 不支持创建`
   return base
 }
 
@@ -76,7 +75,7 @@ async function submit() {
   const provider = selectedProvider.value
   if (!provider) {
     formError.value = noAvailableProvider.value
-      ? '当前没有可创建的 Provider。请查看下拉列表中各项的未启用或不支持创建状态。'
+      ? '当前没有可创建的 Provider。请查看下拉列表中各项的未启用状态。'
       : '请选择已启用的 Provider。'
     return
   }
@@ -127,7 +126,7 @@ watch(visible, (open) => {
     <ElAlert v-else-if="loadError" type="error" :closable="false" show-icon :title="loadError">
       <template #default><ElButton text type="primary" @click="loadProviders">重试加载目录</ElButton></template>
     </ElAlert>
-    <ElAlert v-else-if="noAvailableProvider" type="warning" :closable="false" show-icon title="当前没有可创建的 Provider。展开 Provider 下拉列表可查看各项的未启用或不支持创建状态。" />
+    <ElAlert v-else-if="noAvailableProvider" type="warning" :closable="false" show-icon title="当前没有可创建的 Provider。展开 Provider 下拉列表可查看各项的未启用状态。" />
     <ElAlert v-else-if="selectedUnavailableReason" type="warning" :closable="false" show-icon :title="selectedUnavailableReason" />
     <ElAlert v-else-if="selectedProviderUi?.authUi === 'interactive'" type="info" :closable="false" show-icon :title="`创建待授权账号后，服务端会调用 ${selectedProviderUi.displayName} 的授权模块并返回真实二维码或授权页。只有同一 authId 确认成功后，账号才会激活。`" />
     <ElAlert v-else-if="selectedProviderUi?.authUi === 'local-runtime'" type="info" :closable="false" show-icon title="该 Provider 使用本地应用授权。选择仅代表类型已启用；实际授权由服务端校验，本页面不生成二维码。" />

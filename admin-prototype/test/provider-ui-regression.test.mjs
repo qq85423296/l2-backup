@@ -64,19 +64,22 @@ test('storage account creation defaults derive from authSchema metadata', () => 
   assert.doesNotMatch(dialog, /selectedProviderId\.value\s*=\s*['"][a-z0-9-]+['"]/)
 })
 
-test('enabled providers stay selectable without runtime-auth gating (旧实现反例)', () => {
-  // 用户规则"只要启动都是开放的，用户都可以使用"：选择门仅剩未启用与
-  // 声明不支持创建。对话框不得再以运行时授权/授权模块能力禁选或误导文案。
+test('enabled providers stay selectable without runtime-auth or capability gating (旧实现反例)', () => {
+  // 用户规则"只要启动都是开放的，用户都可以使用"：选择门仅剩管理员未
+  // 启用。对话框不得再以运行时授权/授权模块/不支持创建禁选或误导文案。
   const dialog = readFileSync(join(root, 'components/StorageAccountCreateDialog.vue'), 'utf8')
   assert.doesNotMatch(dialog, /运行时未授权/)
   assert.doesNotMatch(dialog, /待联调/)
   assert.doesNotMatch(dialog, /runtimeAuthorized=true 时可选/)
   assert.doesNotMatch(dialog, /运行时已授权的 Provider/)
+  assert.doesNotMatch(dialog, /不支持创建/)
   const providerTypes = readFileSync(join(root, 'types/provider.ts'), 'utf8')
-  // providerUnavailableReason 不得引用授权运行时能力做选择门。
+  // providerUnavailableReason 不得引用运行时授权或任何能力声明做选择门；
+  // 唯一分支是管理员启用开关。本组对 0.2.21 旧实现失败（accountCreation 反例）。
   assert.doesNotMatch(providerTypes, /runtimeAuthorized === false/)
   assert.doesNotMatch(providerTypes, /directAuthorization === false/)
-  assert.match(providerTypes, /accountCreation === false/)
+  assert.doesNotMatch(providerTypes, /accountCreation === false/)
+  assert.doesNotMatch(providerTypes, /不支持创建存储空间/)
   assert.match(providerTypes, /if \(!enabled\)/)
 })
 

@@ -25,25 +25,22 @@ export interface ProviderItem {
 
 /**
  * Creation is an allow-list decision, not a success prediction. Per the user's
- * confirmed rule ("只要启动都是开放的，用户都可以使用"), an admin-enabled
- * provider is always selectable: runtimeAuthorized/directAuthorization/status
- * (AUTH_REQUIRED/UNVERIFIED/READY) describe the authorization runtime, never
- * selection eligibility. Only an admin-disabled provider or an explicitly
- * declared accountCreation===false capability blocks selection. Naming an auth
- * mode never changes availability; the concrete authorization form is resolved
- * by services/provider-catalog.ts, and the server remains the authority for
- * actual authorization outcomes.
+ * confirmed rule ("只要启动都是开放的，用户都可以使用"), selection
+ * eligibility is decided by the admin enable switch alone: an admin-enabled
+ * provider is always selectable. runtimeAuthorized/directAuthorization/status
+ * (AUTH_REQUIRED/UNVERIFIED/READY) and a declared accountCreation===false
+ * capability describe runtime behavior, never selection eligibility. Naming
+ * an auth mode never changes availability either; the concrete authorization
+ * form is resolved by services/provider-catalog.ts, and the server remains
+ * the authority for creation, ownership and actual authorization outcomes.
  */
 export function providerUnavailableReason(
   provider: Pick<ProviderItem, 'name' | 'enabled' | 'status' | 'authMode' | 'capabilities'>,
 ): string {
-  const { name, enabled, status, capabilities } = provider
+  const { name, enabled, status } = provider
   if (!enabled) {
     // 展示服务端真实状态（已停用等），不吞掉状态词。
     return `${name}（${statusLabel(status)}）尚未启用。请由管理员完成配置后再试；当前不能创建存储空间。`
-  }
-  if (capabilities.accountCreation === false) {
-    return `${name} 当前不可用（${statusLabel(status)}）：该存储类型声明不支持创建存储空间。`
   }
   return ''
 }

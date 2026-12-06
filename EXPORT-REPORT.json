@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-06T07:43:15.286Z",
+  "generatedAt": "2026-12-06T09:40:04.794Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "bff580ba585b66e07550aa6b5b82802710dd535280db5caa0fb16211a77a9830"
+      "sha256": "ed6d1acd467c3ded728ea2ecc3f1cec7440329705dd8c804d7174be2522abbfb"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "a82cee718044eb2aef3361dc92f6f7d93af5128bda8dba905ad436a9f99ca170"
+      "sha256": "d07c5d6928f6f26eb82c8488b8c95b143f0282bb09ca85e5373c8799ed08d804"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -91,8 +91,8 @@
     },
     {
       "path": "admin-prototype/src/components/StorageAccountCreateDialog.vue",
-      "bytes": 9200,
-      "sha256": "3548033f4a4f4a3f2387790332bb591df730e4adfc4174406c801b1b5946eec7"
+      "bytes": 9085,
+      "sha256": "f2922d3a52a640acf1b04ecec39832d963cb66a36c203600a0e25eb38a3622e6"
     },
     {
       "path": "admin-prototype/src/components/StorageAuthorizationDialog.vue",
@@ -251,8 +251,8 @@
     },
     {
       "path": "admin-prototype/src/types/provider.ts",
-      "bytes": 1890,
-      "sha256": "4a6f220d66b3fc1f66ffe84e7142d9daac223655951f022806e991ff449a8983"
+      "bytes": 1733,
+      "sha256": "c6d8f98fd9f50328ee44dfbfbd0fee034b1d8aa9669445af77d0ff432dccaac5"
     },
     {
       "path": "admin-prototype/src/types/setup.ts",
@@ -416,8 +416,8 @@
     },
     {
       "path": "admin-prototype/test/provider-availability.test.mjs",
-      "bytes": 3171,
-      "sha256": "0e2a2d7d3ffbb54ec4ea3e98faca875c0ea540110fa099e2997becf5639d1e0a"
+      "bytes": 3446,
+      "sha256": "d4b55b5b28a5fa116327882d114e09f972aeaf12ee250c642a06727983734d69"
     },
     {
       "path": "admin-prototype/test/provider-catalog.test.mjs",
@@ -426,8 +426,8 @@
     },
     {
       "path": "admin-prototype/test/provider-ui-regression.test.mjs",
-      "bytes": 5215,
-      "sha256": "1ae4c0850c8164c1dc5900c65095b791673e35a87033abdeb5dfc19721fa2db4"
+      "bytes": 5471,
+      "sha256": "ce99e748b0161db600b1826fcd5870db0728b9cd555a26ce9682b8b20b3ee4d6"
     },
     {
       "path": "admin-prototype/test/setup.test.mjs",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "c68633a19add40b22debfe64fc64015d91edfb8cd5af8747ad3dd18a416d7036"
+      "sha256": "6a774baf2147a20c21a4d23132f6226332c6de91b99c88f05569d0c4217908d1"
     },
     {
       "path": "agent/src/agent.js",
@@ -727,7 +727,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "4f099bdf4e6a8da796e8e405d72ac89b3919b2c76f2b33943f8bcfa92d308175"
+      "sha256": "d8dc9132fd4056ec079270e7b20105682deb97227d6aa8f5b89b1a9acfe33209"
     },
     {
       "path": "server/src/app.js",

@@ -1,4 +1,5 @@
-import { AgentError } from '../errors.js';
+import { AgentError, asAgentError } from '../errors.js';
+import { writeAgentDiagnostic } from '../diagnostics.js';
 import { OPTIONAL_PLUGIN_METHODS, REQUIRED_PLUGIN_METHODS } from './base-plugin.js';
 import {
   DIRECT_AUTH_MODE,
@@ -317,19 +318,20 @@ export class CloudDrivePluginRegistry {
   async openDirectProvider(id, options = {}) {
     const statefulFactory = this.statefulFactories.get(id);
     if (typeof statefulFactory === 'function') {
-      let provider;
       try {
-        provider = await statefulFactory(options);
+        const provider = await statefulFactory(options);
+        const stateful = assertStatefulProviderContract(provider, id);
+        // 有状态直连插件与旧式插件一样，打开时必须用真实凭据完成
+        // accountStatus → READY 校验，并把结果写回 status/runtimeAuthorized。
+        // 否则工作区即使插件与凭据都正常，也会停在“尚未通过 READY 验证”。
+        await authorizeCloudDrivePlugin(stateful);
+        return stateful;
       } catch (error) {
-        if (error instanceof AgentError) throw error;
-        throw new AgentError('PROVIDER_PROTOCOL_ERROR', `有状态云盘插件 ${id} 打开失败`, { cause: error });
+        // 插件包拥有自己的 errors.js 副本，跨模块 instanceof 不可靠。使用
+        // asAgentError 保留错误码/文本，并落盘真实 cause；不得统一吞成“打开失败”。
+        await writeAgentDiagnostic({ spoolDir: options.spoolDir, scope: `open:${id}`, error });
+        throw asAgentError(error, 'PROVIDER_PROTOCOL_ERROR');
       }
-      const stateful = assertStatefulProviderContract(provider, id);
-      // 有状态直连插件与旧式插件一样，打开时必须用真实凭据完成
-      // accountStatus → READY 校验，并把结果写回 status/runtimeAuthorized。
-      // 否则工作区即使插件与凭据都正常，也会停在“尚未通过 READY 验证”。
-      await authorizeCloudDrivePlugin(stateful);
-      return stateful;
     }
     const runtime = this.#directRuntime(id);
     if (!runtime) throw new AgentError('CAPABILITY_UNAVAILABLE', `云盘插件 ${id} 未提供直接文件操作`);

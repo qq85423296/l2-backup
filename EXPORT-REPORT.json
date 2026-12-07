@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-07T05:23:13.252Z",
+  "generatedAt": "2026-12-07T09:12:58.514Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "d419c4f271d8587af762cb1c3ae715f2809afe975b3e3efe5705e7fbfbf174bb"
+      "sha256": "cb4feecda502458b327233aa3dd0d66945466cb91c779d2b9a3fa75ae593d20f"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "9857216bca04c65a26f76230ee2d4b4b385864dba705a96b113d9606355325a3"
+      "sha256": "8d759de8e1dbf0effc8b798c37fd84e210a3382175fe24507f01f693e3c7f588"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -472,12 +472,12 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "4424905078ed7f654737ca9252c09d925be4e121d267b716b88edf5a3735a581"
+      "sha256": "4c58bc616b493f268fc5d9fb1caa69c0e64cdc1f1fe61619d75ee5021881b2a2"
     },
     {
       "path": "agent/src/agent.js",
-      "bytes": 159780,
-      "sha256": "6a3ff154c95776247eb04eece893ec3ac50a0499d012dacc143e703ad7fc0b72"
+      "bytes": 160234,
+      "sha256": "71ff1ebe900403f465359224024aaedcb575975f3503f857917c0cd3ba4c976e"
     },
     {
       "path": "agent/src/backup-zip.js",
@@ -581,8 +581,8 @@
     },
     {
       "path": "agent/src/plugins/registry.js",
-      "bytes": 18155,
-      "sha256": "3834b8932f07ed7c3c2f91206bb019f677f16e7383b1f2d8f943e9d92f8ff058"
+      "bytes": 18521,
+      "sha256": "d83dc45147cec0820b44e47f98e0b18da3ceb841375efd765bf501263467282e"
     },
     {
       "path": "agent/src/provider-capabilities.js",
@@ -596,8 +596,8 @@
     },
     {
       "path": "agent/src/qr-image.js",
-      "bytes": 4329,
-      "sha256": "96e80811a92496382265b886021f92176643321f2fe52bb28dd683efa11d031d"
+      "bytes": 4335,
+      "sha256": "0ff5bc6c42c6f80ab11cdcdce6afed7c02d86665bdaa02bbe68580e486d2430e"
     },
     {
       "path": "agent/src/recovery-evidence.js",
@@ -727,7 +727,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "c10d8ae96f6bf7b40b44fc792032f36a6ef0d3a1827e1be88a8b245b44ab26da"
+      "sha256": "5c84c5e24f0a91ff774966ee0f4004c8cb0357e4872e730f0288303023fd04e8"
     },
     {
       "path": "server/src/app.js",
@@ -911,8 +911,8 @@
     },
     {
       "path": "server/src/services/plugin-packages.js",
-      "bytes": 49687,
-      "sha256": "9972c6bc3b1afb1d40f1be09ca943ece64e65f032c758d84a5808ad4f1f0180c"
+      "bytes": 50082,
+      "sha256": "4654659eedb2afd699560e254680ad9e0945907f1655cd3f533d7375f88aaccd"
     },
     {
       "path": "server/src/services/plugin-write-lock.js",
@@ -1146,8 +1146,8 @@
     },
     {
       "path": "server/test/plugin-packages.test.js",
-      "bytes": 30387,
-      "sha256": "18935c4bfa07aa907d0785ffd9b09917f031de752a9a7623f55d7abd836497f6"
+      "bytes": 31555,
+      "sha256": "ae4ff160f4f968b57ab54aea357ca1e08c268e3c2f5fe5e8d5cddbfbc775c8dd"
     },
     {
       "path": "server/test/plugin-write-lock.test.js",

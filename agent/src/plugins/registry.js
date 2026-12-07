@@ -324,7 +324,12 @@ export class CloudDrivePluginRegistry {
         if (error instanceof AgentError) throw error;
         throw new AgentError('PROVIDER_PROTOCOL_ERROR', `有状态云盘插件 ${id} 打开失败`, { cause: error });
       }
-      return assertStatefulProviderContract(provider, id);
+      const stateful = assertStatefulProviderContract(provider, id);
+      // 有状态直连插件与旧式插件一样，打开时必须用真实凭据完成
+      // accountStatus → READY 校验，并把结果写回 status/runtimeAuthorized。
+      // 否则工作区即使插件与凭据都正常，也会停在“尚未通过 READY 验证”。
+      await authorizeCloudDrivePlugin(stateful);
+      return stateful;
     }
     const runtime = this.#directRuntime(id);
     if (!runtime) throw new AgentError('CAPABILITY_UNAVAILABLE', `云盘插件 ${id} 未提供直接文件操作`);

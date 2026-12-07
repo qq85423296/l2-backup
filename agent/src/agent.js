@@ -1786,8 +1786,14 @@ export class BackupAgent {
         : this.provider || await openProvider(this.config);
       await useCloudAccount(selected, payload);
       if (directWorkspace) {
-        if (selected?.type !== 'plugin' || selected.id !== payload.provider
-          || selected.capabilities?.authMode !== DIRECT_AUTH_MODE) {
+        // 有状态云盘 Provider 的 type 是其实际存储类型，不是旧式
+        // socket 插件的 type='plugin'。工作区身份应由插件 ID 与
+        // 官方直连授权模式共同判定；继续拒绝任何 ID 或授权模式错配。
+        const legacyDirect = selected?.type === 'plugin' && selected.id === payload.provider
+          && selected.capabilities?.authMode === DIRECT_AUTH_MODE
+        const statefulDirect = selected?.id === payload.provider
+          && selected.capabilities?.authMode === DIRECT_AUTH_MODE
+        if (!legacyDirect && !statefulDirect) {
           throw new AgentError('PROVIDER_MISMATCH', '当前 Agent 与官方直连工作区 Provider 不一致');
         }
         if (selected.status !== 'READY' || selected.capabilities?.runtimeAuthorized !== true) {

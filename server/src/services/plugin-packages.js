@@ -959,6 +959,10 @@ function scanInstalledFiles(root) {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const relative = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name
       const absolute = path.join(directory, entry.name)
+      // Python 在授权二维码生成时会自动写 __pycache__/*.pyc。它们是运行时缓存，
+      // 不是插件发布清单中的文件；跳过该目录不影响清单内文件逐个 SHA-256 校验。
+      // 其它任何未登记文件仍然触发 PLUGIN_FILES_MISMATCH，签名与哈希检查不放宽。
+      if (entry.isDirectory() && entry.name === '__pycache__') continue
       if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile()) || !safeRelativePath(relative)) throw unsafeZip()
       if (entry.isDirectory()) walk(absolute, relative)
       else files.set(relative, fs.readFileSync(absolute))

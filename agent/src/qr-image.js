@@ -69,7 +69,7 @@ export async function renderQrImageDataUri(authPageUrl, {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawnImpl(pythonPath, ['-I', '-c', program, scripts, authPageUrl], {
+      child = spawnImpl(pythonPath, ['-I', '-B', '-c', program, scripts, authPageUrl], {
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],

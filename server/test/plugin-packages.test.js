@@ -434,6 +434,21 @@ test('local unsigned import requires explicit marker and opt-in, needs no truste
     assert.throws(() => verifyInstalledPlugin({ pluginsRoot: root, trustedPublicKeys: '', id: 'local-storage' }),
       error => error.code === 'PLUGIN_FILE_HASH_MISMATCH')
     fs.writeFileSync(entry, original)
+
+    // Python 授权二维码运行后自动生成的 __pycache__ 不是发布清单内容；
+    // 必须忽略，不能让用户每次授权后都报“插件安装目录与签名文件清单不一致”。
+    const cacheDirectory = path.join(versionRoot, 'agent', 'runtime', 'qr', '__pycache__')
+    fs.mkdirSync(cacheDirectory, { recursive: true })
+    fs.writeFileSync(path.join(cacheDirectory, 'auth_qr_image.cpython-311.pyc'), Buffer.from([0xde, 0xad, 0xbe, 0xef]))
+    assert.doesNotThrow(() => verifyInstalledPlugin({ pluginsRoot: root, trustedPublicKeys: '', id: 'local-storage' }),
+      'Python 字节码缓存不得触发清单不一致')
+    // 其它未登记文件仍必须失败关闭，不能借缓存豁免掩盖真实篡改。
+    const unexpected = path.join(versionRoot, 'agent', 'runtime', 'qr', 'unexpected.txt')
+    fs.writeFileSync(unexpected, 'not-in-manifest')
+    assert.throws(() => verifyInstalledPlugin({ pluginsRoot: root, trustedPublicKeys: '', id: 'local-storage' }),
+      error => error.code === 'PLUGIN_FILES_MISMATCH')
+    fs.rmSync(unexpected, { force: true })
+    fs.rmSync(cacheDirectory, { recursive: true, force: true })
     for (const id of ['local-storage', 'unmarked-local', 'local-with-signature', 'signed-still-required']) {
       if (id !== 'local-storage') assert.equal(fs.existsSync(path.join(root, id)), false)
     }

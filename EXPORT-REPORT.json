@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-06T15:58:17.509Z",
+  "generatedAt": "2026-12-07T02:35:23.515Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "ec800d4e76832e27a159988e483add2f4ad40a18ad33250b7d61094add028a7d"
+      "sha256": "4f76fc0033f5bfac8dd18ea6959e68525911a65f8d35e9b769376c2a3284a827"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "8cb41d43ed136d72713f3d493cd8508ae033f37e23691280c1ac78a9f489e53a"
+      "sha256": "02ff65da17d64f07e33f3bd6310380b32c5b2a9d6a3ebb49a9b384d40fa87457"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "84bfebac099bfc45698963862d48a0b454f03b1b605ce27b86170eee0210cfb0"
+      "sha256": "b3d55a7f148813847403f81df11cf960ade4de1bcb24dd5eb404a2a9a3076f5c"
     },
     {
       "path": "agent/src/agent.js",
@@ -727,7 +727,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "f8fdb6acd181921fd858d83cc618db9fc58bcf342fcc8d1872059bab78afc83b"
+      "sha256": "ba31507fd52ec64ce6c420786ae3f6e3948fd0eb01dbbfc92ef12bed83aa3f63"
     },
     {
       "path": "server/src/app.js",
@@ -1422,9 +1422,9 @@
     "note": "完整清单仅保存在私有仓库 EXPORT-REPORT.json"
   },
   "excludedDirectories": {
-    "count": 9,
+    "count": 10,
     "reasons": {
-      "generated-sensitive-dependency-or-output-tree": 9
+      "generated-sensitive-dependency-or-output-tree": 10
     }
   },
   "excludedFromPublic": {

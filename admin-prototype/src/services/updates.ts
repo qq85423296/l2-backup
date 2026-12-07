@@ -14,9 +14,12 @@ export async function getVersionInfo(area: 'admin' | 'workspace'): Promise<Versi
   const path = area === 'workspace' ? '/api/v1/version' : '/api/admin/v1/updates'
   return parseVersionInfo(await apiFetch<unknown>(path))
 }
-/** GET performs/refreshes the server-side release check and returns the current snapshot. */
+/** POST 执行真实的服务端更新检查并返回最新快照。GET /updates 仅用于读取缓存状态，不能当作检查。 */
 export async function checkUpdates(): Promise<UpdateSnapshot> {
-  return parseUpdateSnapshot(await apiFetch<unknown>('/api/admin/v1/updates'))
+  return parseUpdateSnapshot(await apiFetch<unknown>('/api/admin/v1/updates/check', {
+    method: 'POST',
+    json: {},
+  }))
 }
 
 export async function applyUpdate(version: string): Promise<UpdateStatus> {

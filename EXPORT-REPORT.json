@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-07T02:35:23.515Z",
+  "generatedAt": "2026-12-07T03:38:33.009Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "4f76fc0033f5bfac8dd18ea6959e68525911a65f8d35e9b769376c2a3284a827"
+      "sha256": "1f5df6a5be649e396202dd067669f69eaafcab543adc34b55f2e7b90375b8d7a"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "02ff65da17d64f07e33f3bd6310380b32c5b2a9d6a3ebb49a9b384d40fa87457"
+      "sha256": "b596f9c05933072cc8fe86efe704beae7dd17b1a775e9c1574c50e5ac37b5e48"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -206,8 +206,8 @@
     },
     {
       "path": "admin-prototype/src/services/updates.ts",
-      "bytes": 1227,
-      "sha256": "8befd8b7adeef7e39b63b2ffaaaf2487c0f33a6266eac3a93795cb1af109c2ce"
+      "bytes": 1317,
+      "sha256": "a28b815737c4b4f5da74af53de928ebd929c70abdab64cb6385f95baf33c2899"
     },
     {
       "path": "admin-prototype/src/stores/cloudWorkspace.ts",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "b3d55a7f148813847403f81df11cf960ade4de1bcb24dd5eb404a2a9a3076f5c"
+      "sha256": "02b2951857d94e1774638c2c23fb5861eae050f15c104a75bb20b77d24c1afed"
     },
     {
       "path": "agent/src/agent.js",
@@ -727,7 +727,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "ba31507fd52ec64ce6c420786ae3f6e3948fd0eb01dbbfc92ef12bed83aa3f63"
+      "sha256": "9f9d9bb64b1f062d115836ad3ce3867c9fdf33a6a5081988ede64b9bb92517c5"
     },
     {
       "path": "server/src/app.js",

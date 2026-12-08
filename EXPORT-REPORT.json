@@ -4,14 +4,14 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-08T02:07:36.101Z",
+  "generatedAt": "2026-12-08T03:09:51.960Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
   "providersSeparated": {
     "count": 10
   },
-  "publicFileCount": 259,
+  "publicFileCount": 260,
   "privateFileCount": 505,
   "publicSourceManifest": [
     {
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "62304164d7f2758a19c144d3b7d51029bdc1151e5541506ba59fe0a2c40f60e3"
+      "sha256": "fe55e8a71e3bd780aed452f018db7ce351cbd112d35487cebac1eb061156ade2"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "43ee50c386d2747d17124a3048821a4bcd7e28c02558f191d81e9e12de4b14ff"
+      "sha256": "32762397302fe71bc586cb315236db9e80ffaed66bc20c09e18d76f40d24fffc"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "e46514b0407aa60cb3f9b62a3002498558e1ccc04ecb068ffd2245187f60a801"
+      "sha256": "3ea06f121a40233cbc98cb828fc0871e35998d3b492d03fe0241436aba0a4108"
     },
     {
       "path": "agent/src/agent.js",
@@ -737,7 +737,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "7a63c8f1ec328856c66d6482fbee9c5effd400178d075e47a4bbd40a725eabd9"
+      "sha256": "5f06c7113201f85acc716936c302398e98e19efec20d95848ca41aef58db7c58"
     },
     {
       "path": "server/src/app.js",
@@ -1073,6 +1073,11 @@
       "path": "server/test/admin-mfa-recovery.test.js",
       "bytes": 3481,
       "sha256": "c81613be19061c1fc7199759d52d5043ff52f59cb01bf3c593e4b46141a97791"
+    },
+    {
+      "path": "server/test/all-in-one-runtime.test.js",
+      "bytes": 2640,
+      "sha256": "f3d21b5a16825d5b4dcfb99577369358c8373fe75a0584afc73b30a27e45772a"
     },
     {
       "path": "server/test/auth.test.js",
@@ -1466,8 +1471,8 @@
   "secretScan": {
     "public": {
       "status": "PASS",
-      "scannedFiles": 259,
-      "totalFiles": 259,
+      "scannedFiles": 260,
+      "totalFiles": 260,
       "findings": [],
       "reviewFindings": [],
       "reviewedTestFixtures": 54,

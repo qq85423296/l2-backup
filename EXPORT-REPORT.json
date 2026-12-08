@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-08T03:09:51.960Z",
+  "generatedAt": "2026-12-08T22:45:16.401Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "fe55e8a71e3bd780aed452f018db7ce351cbd112d35487cebac1eb061156ade2"
+      "sha256": "ca72f1aec9ee9ba6e55810cbae1065c349cdd43f7d63ec040deaf1aa124830b9"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "32762397302fe71bc586cb315236db9e80ffaed66bc20c09e18d76f40d24fffc"
+      "sha256": "3222c0d164c3aea3c4bd1f5f07b629a5723a9f3c7766b92ae46893e9e3871d55"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -472,12 +472,12 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "3ea06f121a40233cbc98cb828fc0871e35998d3b492d03fe0241436aba0a4108"
+      "sha256": "8d09cd5813f94ec30cf4911bb0fabe01460352e86a1da470b2681235ec5801ad"
     },
     {
       "path": "agent/src/agent.js",
-      "bytes": 160234,
-      "sha256": "71ff1ebe900403f465359224024aaedcb575975f3503f857917c0cd3ba4c976e"
+      "bytes": 160504,
+      "sha256": "4d519e82542e938eece91f1ec676eefbed439c9400c497eb1c0009a6b65bfe01"
     },
     {
       "path": "agent/src/backup-zip.js",
@@ -737,7 +737,7 @@
     {
       "path": "server/package.json",
       "bytes": 1550,
-      "sha256": "5f06c7113201f85acc716936c302398e98e19efec20d95848ca41aef58db7c58"
+      "sha256": "f94eb27c079c98ca50e40a09eaf5d8573045fccc9e6a5878ed5c103814bf0bdc"
     },
     {
       "path": "server/src/app.js",

@@ -1185,7 +1185,11 @@ export class BackupAgent {
         if (!payload.rootRef) throw new AgentError('INVALID_COMMAND', 'local-fs 目录浏览缺少 rootRef');
         provider = await LocalFsProvider.open(payload.rootRef);
       } else {
-        provider = this.directMode?.() === true ? await this.providerForCommand(payload) : this.provider || await openProvider(this.config);
+        // 目录浏览也必须服从命令显式指定的外部 Provider。directMode=false
+        // 时复用 this.provider 会把云盘命令误送到 local-fs，导致根目录误报。
+        provider = this.directMode?.() === true || (payload.provider && payload.provider !== 'local-fs')
+          ? await this.providerForCommand(payload)
+          : this.provider || await openProvider(this.config);
         await useCloudAccount(provider, payload);
       }
       let result;

@@ -110,7 +110,7 @@ test('Agent 一次性注册、节点身份、心跳与整数版本契约', async
   assert.equal(workspace.accounts[0].status, '可用')
 })
 
-test('任务创建幂等、apply ACK 前禁止 enable/run，disabled 禁止手动运行', async () => {
+test('任务创建幂等、ACK 前禁止运行，停用后禁止手动运行', async () => {
   const created = await createTask({ name: '主任务', subdirectory: 'daily' }, 'create-task-once')
   appliedTaskId = created.id
   const replay = await request(server, 'POST', '/api/v1/backup-tasks', { cookie: admin.cookie, csrf: admin.csrf, body: created.body, key: 'create-task-once' })
@@ -127,6 +127,8 @@ test('任务创建幂等、apply ACK 前禁止 enable/run，disabled 禁止手�
   const earlyRun = await request(server, 'POST', `/api/v1/backup-tasks/${appliedTaskId}/runs`, { cookie: admin.cookie, csrf: admin.csrf, body: {} })
   assert.equal(earlyRun.status, 409)
   await applyAndEnable(appliedTaskId, false)
+  const disabled = await request(server, 'POST', `/api/v1/backup-tasks/${appliedTaskId}/disable`, { cookie: admin.cookie, csrf: admin.csrf, body: {} })
+  assert.equal(disabled.status, 200, disabled.text)
   const disabledRun = await request(server, 'POST', `/api/v1/backup-tasks/${appliedTaskId}/runs`, { cookie: admin.cookie, csrf: admin.csrf, body: {} })
   assert.equal(disabledRun.status, 409)
   assert.equal(disabledRun.body.code, 'TASK_DISABLED')

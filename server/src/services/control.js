@@ -143,11 +143,18 @@ export function createTask(db, auth, body, requestId) {
   db.prepare('INSERT INTO backup_task_revisions(task_id,revision,config_json,created_at) VALUES(?,1,?,?)')
     .run(id, JSON.stringify({ ...valid, node: undefined, account: undefined }), timestamp)
   audit(db, auth, '创建备份任务', id, requestId)
+  // 保存即自动应用配置，不再要求用户寻找第二个“启用”按钮。
+  // 周期任务直接进入启用状态，Agent ACK 后按计划执行；手动测试任务只应用配置、
+  // 不启用定时调度。重复创建仍由 Idempotency-Key 保证不会产生重复配置版本。
+  applyTaskInTransaction(db, auth, id, requestId)
+  if (!valid.manualOnly) {
+    db.prepare("UPDATE backup_tasks SET enabled=1,next_run=?,planned_next_run=?,last_result='已启用',last_tone='info',updated_at=? WHERE id=?")
+      .run(planned, planned, timestamp, id)
+  }
   return { task: taskDto(db.prepare('SELECT * FROM backup_tasks WHERE id=?').get(id)) }
 }
 
-export function applyTask(db, auth, taskId, requestId) {
-  return transaction(db, () => {
+function applyTaskInTransaction(db, auth, taskId, requestId) {
     const task = scopedTask(db, auth, taskId)
     if (task.deleted_at) throw new ApiError(409, 'TASK_DELETED', '任务已删除，不能应用配置')
     const account = scopedAccount(db, auth, task.target_account_id)
@@ -167,7 +174,10 @@ export function applyTask(db, auth, taskId, requestId) {
       .run(version, nowIso(), task.id)
     audit(db, auth, '请求应用任务配置', task.id, requestId, '已受理')
     return { taskId, configVersion: `v${version}`, status: '待应用' }
-  })
+}
+
+export function applyTask(db, auth, taskId, requestId) {
+  return transaction(db, () => applyTaskInTransaction(db, auth, taskId, requestId))
 }
 
 export function setTaskEnabled(db, auth, taskId, enabled, requestId) {

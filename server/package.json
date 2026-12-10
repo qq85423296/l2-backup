@@ -1,6 +1,6 @@
 {
   "name": "l2-cloud-backup-control-plane",
-  "version": "0.2.38",
+  "version": "0.2.39",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,7 +10,7 @@
     "start": "node src/index.js",
     "bootstrap": "node src/cli.js bootstrap",
     "test": "npm run test:public",
-    "test:public": "node --test --test-concurrency=1 test/access-control.test.js test/user-security.test.js test/user-http-integration.test.js test/smtp.test.js test/offline-runs.test.js test/admin-mfa-recovery.test.js test/run-stream.test.js test/migration-v7.test.js test/user-resources.test.js test/recovery-evidence.test.js test/user-alerts.test.js test/helpers.js test/backup-static.test.js test/rbac.test.js test/resource-deletions.test.js test/tasks-agent.test.js test/user-operations.test.js test/migration-v9.test.js test/migration-v14.test.js test/migration-v19.test.js test/auth.test.js test/crypto.test.js test/setup.test.js test/plugin-packages.test.js test/updates.test.js test/provider-lifecycle.test.js test/core-update-build.test.js test/update-live-restart.test.js test/host-core-updater.test.js test/installer.test.js test/installer-runtime.test.js test/enrollment-recovery.test.js test/plugin-distribution.test.js test/plugin-installer-env.test.js test/plugin-write-lock.test.js test/plugin-write-process-e2e.test.js",
+    "test:public": "node --test --test-concurrency=1 test/access-control.test.js test/user-security.test.js test/user-http-integration.test.js test/smtp.test.js test/offline-runs.test.js test/admin-mfa-recovery.test.js test/run-stream.test.js test/migration-v7.test.js test/user-resources.test.js test/recovery-evidence.test.js test/user-alerts.test.js test/helpers.js test/backup-static.test.js test/rbac.test.js test/resource-deletions.test.js test/tasks-agent.test.js test/user-operations.test.js test/migration-v9.test.js test/migration-v14.test.js test/migration-v19.test.js test/auth.test.js test/crypto.test.js test/setup.test.js test/plugin-packages.test.js test/updates.test.js test/provider-lifecycle.test.js test/core-update-build.test.js test/update-live-restart.test.js test/host-core-updater.test.js test/installer.test.js test/installer-runtime.test.js test/enrollment-recovery.test.js test/plugin-distribution.test.js test/plugin-installer-env.test.js test/plugin-write-lock.test.js test/plugin-write-process-e2e.test.js test/create-task-auto-apply.test.js",
     "backup": "node src/cli.js backup",
     "restore": "node src/cli.js restore"
   }

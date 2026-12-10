@@ -4,15 +4,15 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-09T06:23:02.576Z",
+  "generatedAt": "2026-12-10T09:44:24.572Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
   "providersSeparated": {
     "count": 10
   },
-  "publicFileCount": 261,
-  "privateFileCount": 505,
+  "publicFileCount": 260,
+  "privateFileCount": 506,
   "publicSourceManifest": [
     {
       "path": "admin-prototype/index.html",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "27987905ec6e1f07f02c2f5b92dbf137574cd07b8482f76258c8b1dc87a3736e"
+      "sha256": "6fb2e0536b3b1cfa6f1f60909b2647323293f0fe7ee7b391d5b0cd4259b21ffd"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "9a5f803a3435525cd5567320ef2d5752ac0a9a5d5ef0f5b9637c27416b7491c6"
+      "sha256": "e74235a12307e1083be4a99f4836cfa68870b031e2dc8b1ac704395a15ab6c57"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "3be5fca0b2e512e0d2c4a16b19d96fd54acf2c0ef01c1db7bfa6a9f6c78268e7"
+      "sha256": "e57422eedc1eabd9e55b6ac6dfa240164e4085902c87e285d4c5becf910e7737"
     },
     {
       "path": "agent/src/agent.js",
@@ -736,13 +736,13 @@
     },
     {
       "path": "server/package.json",
-      "bytes": 1550,
-      "sha256": "14cd63096bf3a07af75d4789c6aac367eafa3f93b2495d02fce63d88baf17747"
+      "bytes": 1618,
+      "sha256": "4893ae800fa44301aa04cf7327f16a1190601e4f389e33e404e030f170bed1a5"
     },
     {
       "path": "server/src/app.js",
-      "bytes": 51510,
-      "sha256": "a425e80fe870700ad88ef1bbaf0ce12ce624ec45ac24bdb059401f26494f96e5"
+      "bytes": 51571,
+      "sha256": "78b957fc490d30a1cbc8540256c081373e71071824ad54b7a9e31cb019cbb4ee"
     },
     {
       "path": "server/src/auth.js",
@@ -871,8 +871,8 @@
     },
     {
       "path": "server/src/services/control.js",
-      "bytes": 44971,
-      "sha256": "0ff5daaee987e85c653dfe4657ea5e85b46c9e2e47343115f86a8ab0d2133c91"
+      "bytes": 46117,
+      "sha256": "1867e327f6399dac0a97ba937eb8b0960623bc04d53ca6f69e6569d397ea827b"
     },
     {
       "path": "server/src/services/direct-storage-auth.js",
@@ -1075,11 +1075,6 @@
       "sha256": "c81613be19061c1fc7199759d52d5043ff52f59cb01bf3c593e4b46141a97791"
     },
     {
-      "path": "server/test/all-in-one-runtime.test.js",
-      "bytes": 2640,
-      "sha256": "f3d21b5a16825d5b4dcfb99577369358c8373fe75a0584afc73b30a27e45772a"
-    },
-    {
       "path": "server/test/auth.test.js",
       "bytes": 9594,
       "sha256": "5629d2ec311966984650ba1b2aec0968724b5fe1d4c6e93647240c551a0940e6"
@@ -1096,8 +1091,8 @@
     },
     {
       "path": "server/test/create-task-auto-apply.test.js",
-      "bytes": 2026,
-      "sha256": "78bf851a4b7d086da6feb3df6ca4f6bd6c9c33e1d928ffeaa5bd5f304d01c709"
+      "bytes": 3573,
+      "sha256": "2cd7e8efc017c35fb4341f3265cc663099ec828bb8173d9ff5d3a15f24b101a7"
     },
     {
       "path": "server/test/crypto.test.js",
@@ -1378,8 +1373,8 @@
     },
     {
       "path": "server/src/services/control.js",
-      "originalSha256": "0ff5daaee987e85c653dfe4657ea5e85b46c9e2e47343115f86a8ab0d2133c91",
-      "adaptedSha256": "9fc9c64a5f9ef7b53deaa673759818ef2c15e3359e480fd1a6c2684abd84f8ce",
+      "originalSha256": "1867e327f6399dac0a97ba937eb8b0960623bc04d53ca6f69e6569d397ea827b",
+      "adaptedSha256": "b66b994154f62c7cc166a99e930f0748627de12a4fcb6a544692de36dcc6fc30",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1396,8 +1391,8 @@
     },
     {
       "path": "server/src/app.js",
-      "originalSha256": "a425e80fe870700ad88ef1bbaf0ce12ce624ec45ac24bdb059401f26494f96e5",
-      "adaptedSha256": "c2e3b76f5e42d02f4d62d00663a901d6fcbcea122a6d91b5c2870b54a6fd9407",
+      "originalSha256": "78b957fc490d30a1cbc8540256c081373e71071824ad54b7a9e31cb019cbb4ee",
+      "adaptedSha256": "76b91a3caab7bccf2350507f2457d18d395a4dde8e47cb8ceffc5d45745aae7e",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1433,12 +1428,16 @@
       "reason": "依赖根工作区的 Compose、一体机与 Docker 部署源文件"
     },
     {
+      "path": "server/test/all-in-one-runtime.test.js",
+      "reason": "依赖根工作区的私有完整版一体机启动脚本"
+    },
+    {
       "path": "server/test/export-open-core-static.test.js",
       "reason": "仅验证根工作区导出契约，导出器本身不属于公开核心"
     }
   ],
   "privateSourceManifest": {
-    "count": 501,
+    "count": 502,
     "note": "完整清单仅保存在私有仓库 EXPORT-REPORT.json"
   },
   "excludedDirectories": {
@@ -1448,11 +1447,11 @@
     }
   },
   "excludedFromPublic": {
-    "count": 640,
+    "count": 641,
     "reasons": {
       "not-in-strict-export-allowlists": 187,
       "sensitive-file-denied": 1,
-      "private-provider-protocol-test-or-doc-snapshot": 452
+      "private-provider-protocol-test-or-doc-snapshot": 453
     }
   },
   "publicUnresolvedImports": [],
@@ -1476,8 +1475,8 @@
   "secretScan": {
     "public": {
       "status": "PASS",
-      "scannedFiles": 261,
-      "totalFiles": 261,
+      "scannedFiles": 260,
+      "totalFiles": 260,
       "findings": [],
       "reviewFindings": [],
       "reviewedTestFixtures": 54,

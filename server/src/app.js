@@ -11,7 +11,7 @@ import { requireAdmin, requireWrite, scopedAccount, scopedRestore, scopedRun, sc
 import { ensureAccessControl, requirePermission } from './services/access-control.js'
 import { buildWorkspace } from './services/workspace.js'
 import { createNode, createUser, deleteUser, listUsers, revokeAllUserSessions, rotateEnrollmentToken, updateNode, updateUser } from './services/admin.js'
-import { applyTask, cancelRun, createRestore, createRun, createTask, listRestoreJobs, restoreDto, reviewRestore, runDto, setTaskEnabled, setVersionLock, taskDto } from './services/control.js'
+import { applyTask, cancelRun, createRestore, createRun, createTask, listRestoreJobs, restoreDto, reviewRestore, runDto, setTaskEnabled, setVersionLock, taskDto, repairLegacyTaskActivation } from './services/control.js'
 import { idempotent } from './services/idempotency.js'
 import { ackCommand, ackConfig, authenticateAgent, enroll, heartbeat, pullCommands, pullConfig, receiveEventBatch } from './services/agent.js'
 import { createProviderConfirmation, providerOperationForRun } from './services/provider-operations.js'
@@ -115,6 +115,7 @@ export async function createControlPlane(config, { initialize = true, updateAdap
   ensureStorageUploadSchema(db)
   ensureOrganizationSettingsSchema(db)
   ensureInstallerSchema(db)
+  repairLegacyTaskActivation(db)
   const setup = createSetupService(db, config)
   const updates = createUpdateService(config, updateAdapters)
   const notificationOptions = {

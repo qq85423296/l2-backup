@@ -180,6 +180,25 @@ export function applyTask(db, auth, taskId, requestId) {
   return transaction(db, () => applyTaskInTransaction(db, auth, taskId, requestId))
 }
 
+export function repairLegacyTaskActivation(db) {
+  // 兼容升级前创建、仍停在 v0 且未请求应用的任务。只迁移明确的旧待应用
+  // 任务；已停用节点不自动启用。手动测试任务只应用配置，不启用定时调度。
+  return transaction(db, () => {
+    const tasks = db.prepare(`SELECT t.*,n.config_version AS node_config_version
+      FROM backup_tasks t JOIN nodes n ON n.id=t.node_id
+      WHERE t.deleted_at IS NULL AND t.apply_requested=0 AND t.desired_version=0 AND n.enabled=1`).all()
+    for (const task of tasks) {
+      const version = task.node_config_version + 1
+      const enabled = task.manual_only ? 0 : 1
+      const nextRun = enabled ? nextScheduledRun(JSON.parse(task.schedule_json), task.timezone) : null
+      db.prepare('UPDATE nodes SET config_version=?,updated_at=? WHERE id=?').run(version, nowIso(), task.node_id)
+      db.prepare(`UPDATE backup_tasks SET apply_requested=1,desired_version=?,config_status='待应用',enabled=?,next_run=?,updated_at=? WHERE id=?`)
+        .run(version, enabled, nextRun, nowIso(), task.id)
+    }
+    return { repaired: tasks.length }
+  })
+}
+
 export function setTaskEnabled(db, auth, taskId, enabled, requestId) {
   return transaction(db, () => {
     const task = scopedTask(db, auth, taskId)

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bootstrapAccountId, login, request, startTestServer, validTask } from './helpers.js'
+import { repairLegacyTaskActivation } from '../src/services/control.js'
 
 test('creating a scheduled task automatically applies config and enables it', async t => {
   const server = await startTestServer()
@@ -43,4 +44,32 @@ test('manual test tasks apply config but never enable scheduling', async t => {
   assert.equal(task.appliedVersion, 0)
   assert.equal(task.enabled, false)
   assert.equal(task.configStatus, '待应用')
+})
+
+test('legacy v0 tasks are migrated to pending application and enabled when scheduled', async t => {
+  const server = await startTestServer()
+  t.after(() => server.cleanup())
+  const admin = await login(server)
+  const accountId = await bootstrapAccountId(server)
+  const created = await request(server, 'POST', '/api/v1/backup-tasks', {
+    cookie: admin.cookie,
+    csrf: admin.csrf,
+    key: 'legacy-v0-task-repair',
+    body: validTask(server, { name: '旧版待应用任务', manualOnly: false, targetAccountId: accountId }),
+  })
+  assert.equal(created.status, 201, created.text)
+  const taskId = created.body.data.task.id
+  const nodeId = created.body.data.task.nodeId
+  // 模拟升级前创建、一直没有生成配置版本的旧任务。
+  server.db.prepare("UPDATE backup_tasks SET apply_requested=0,desired_version=0,applied_version=0,enabled=0,next_run=NULL WHERE id=?").run(taskId)
+  server.db.prepare('UPDATE nodes SET config_version=0 WHERE id=?').run(nodeId)
+  const result = repairLegacyTaskActivation(server.db)
+  assert.equal(result.repaired, 1)
+  const task = server.db.prepare('SELECT * FROM backup_tasks WHERE id=?').get(taskId)
+  assert.equal(task.apply_requested, 1)
+  assert.equal(task.desired_version, 1)
+  assert.equal(task.enabled, 1)
+  assert.ok(task.next_run)
+  assert.equal(server.db.prepare('SELECT config_version FROM nodes WHERE id=?').get(nodeId).config_version, 1)
+  assert.equal(repairLegacyTaskActivation(server.db).repaired, 0)
 })

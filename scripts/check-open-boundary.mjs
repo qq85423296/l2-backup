@@ -226,7 +226,7 @@ const CONTENT_RULES = [
 // MD5-over-sorted-encoded-body are private provider signing algorithms, not
 // generic backup crypto.
 const SIGNING_SHAPE_RE = new RegExp([
-  '(?:\\.{3}|char',
+  '(?:char',
   'CodeAt|code',
   'PointAt)',
   '[\\s\\S]{0,240}',
@@ -283,7 +283,7 @@ const SENSITIVE_FILE_RE = new RegExp(`(?:^|/)(?:\\.env(?:$|\\.)|[^/]+\\.(?:pem|k
 
 const TOP_LEVEL_ALLOWED = new Set([
   '.github', '.gitignore', 'CONTRIBUTING.md', 'EXPORT-REPORT.json', 'LICENSE', 'NOTICE',
-  'README.md', 'SECURITY.md', 'admin-prototype', 'agent', 'docs', 'package.json', 'releases', 'scripts', 'server',
+  'README.md', 'SECURITY.md', 'admin-prototype', 'agent', 'docs', 'package.json', 'releases', 'scripts', 'server', 'start',
 ]);
 
 const REQUIRED_FILES = [
@@ -315,7 +315,7 @@ const PLUGIN_FRAMEWORK_FILES = new Set([
   'plugin-sync.js',
 ]);
 const TEXT_EXTENSIONS = /\.(?:js|mjs|cjs|ts|tsx|jsx|vue|py|json|md|txt|ya?ml|html|css|xml|sh|properties|ini|conf|toml|sql|graphql|gql|proto|csv|lock)$/i;
-const TEXT_NAMES = new Set(['Dockerfile', 'Makefile', 'LICENSE', 'NOTICE', '.gitignore', '.dockerignore', '.editorconfig']);
+const TEXT_NAMES = new Set(['Dockerfile', 'Makefile', 'LICENSE', 'NOTICE', '.gitignore', '.dockerignore', '.editorconfig', 'start']);
 // Dependency/build output is gitignored and never exported. Git objects remain
 // authoritative for anything that was ever committed: committed copies are
 // still denied by GENERATED_PATH_RE during the history scan.

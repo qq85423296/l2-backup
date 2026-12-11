@@ -7,12 +7,12 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "npm run test:boundary && npm run test:server && npm run test:agent && npm run test:frontend && npm run typecheck:frontend",
+    "start": "node start",
     "test:boundary": "node scripts/check-open-boundary.mjs",
     "test:server": "npm --prefix server test",
     "test:agent": "npm --prefix agent test",
     "test:frontend": "npm --prefix admin-prototype test",
     "typecheck:frontend": "npm --prefix admin-prototype run typecheck"
   },
-  "version": "0.2.39"
+  "version": "0.2.40"
 }

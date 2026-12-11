@@ -4,15 +4,15 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-10T09:44:24.572Z",
+  "generatedAt": "2026-12-11T01:01:11.802Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
   "providersSeparated": {
     "count": 10
   },
-  "publicFileCount": 260,
-  "privateFileCount": 506,
+  "publicFileCount": 263,
+  "privateFileCount": 505,
   "publicSourceManifest": [
     {
       "path": "admin-prototype/index.html",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "6fb2e0536b3b1cfa6f1f60909b2647323293f0fe7ee7b391d5b0cd4259b21ffd"
+      "sha256": "b56c203917aec0eb5034861b483af1491d387c8797873b233930c93334d3f1ed"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "e74235a12307e1083be4a99f4836cfa68870b031e2dc8b1ac704395a15ab6c57"
+      "sha256": "9d3658583fecf64aeaf1344f385216c8de633874bb42a8590fdbcfd029d376fd"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -472,7 +472,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "e57422eedc1eabd9e55b6ac6dfa240164e4085902c87e285d4c5becf910e7737"
+      "sha256": "37a04d018840d812911fef91113c99dc99986268245772034a8caa20e8694126"
     },
     {
       "path": "agent/src/agent.js",
@@ -715,6 +715,11 @@
       "sha256": "f63249f18ef3457cea7f07b8e473a6996991ab377e5136e0075e7e161dfcf554"
     },
     {
+      "path": "scripts/all-in-one.mjs",
+      "bytes": 12292,
+      "sha256": "ba3d3da523b47f4a42f83b2f6d2aa2862935c38119cb8d315e0b60c4c56fd49c"
+    },
+    {
       "path": "scripts/apply-core-update.mjs",
       "bytes": 21683,
       "sha256": "424a6f6964fde44433c3d94c71b08be3de85254fbf9016c8da988c9de52df2a6"
@@ -737,7 +742,7 @@
     {
       "path": "server/package.json",
       "bytes": 1618,
-      "sha256": "4893ae800fa44301aa04cf7327f16a1190601e4f389e33e404e030f170bed1a5"
+      "sha256": "c8fbc7c98597b85b93d4dec681626cb67fb3b13515c75e5184c6e0174d5d4998"
     },
     {
       "path": "server/src/app.js",
@@ -1075,6 +1080,11 @@
       "sha256": "c81613be19061c1fc7199759d52d5043ff52f59cb01bf3c593e4b46141a97791"
     },
     {
+      "path": "server/test/all-in-one-runtime.test.js",
+      "bytes": 2640,
+      "sha256": "f3d21b5a16825d5b4dcfb99577369358c8373fe75a0584afc73b30a27e45772a"
+    },
+    {
       "path": "server/test/auth.test.js",
       "bytes": 9594,
       "sha256": "5629d2ec311966984650ba1b2aec0968724b5fe1d4c6e93647240c551a0940e6"
@@ -1248,6 +1258,11 @@
       "path": "server/test/user-security.test.js",
       "bytes": 4836,
       "sha256": "8890acf25e0cc7eff40169bdbd6b33253f69146820d5be9be9af4187f1833e67"
+    },
+    {
+      "path": "start",
+      "bytes": 236,
+      "sha256": "e542be580f9731e2b9a94a4d6df96f394d626ffd91b2fb0d96a187aa17aaa41f"
     }
   ],
   "publicAdapters": [
@@ -1412,6 +1427,12 @@
       "originalSha256": "994e97b8c36aca3f1833c96699b602110ea2a2922336d6562c04e23b2cbf2f2c",
       "adaptedSha256": "d2bf405eea6c72eab54201630b88b48d24826d00beb6de2f5ff6f21f6aba0891",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
+    },
+    {
+      "path": "scripts/all-in-one.mjs",
+      "originalSha256": "ba3d3da523b47f4a42f83b2f6d2aa2862935c38119cb8d315e0b60c4c56fd49c",
+      "adaptedSha256": "29ee556f948c1b323c3c8269f4db655b559ad572b7cd4c592b287973d496bb1a",
+      "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     }
   ],
   "droppedTests": [
@@ -1428,16 +1449,12 @@
       "reason": "依赖根工作区的 Compose、一体机与 Docker 部署源文件"
     },
     {
-      "path": "server/test/all-in-one-runtime.test.js",
-      "reason": "依赖根工作区的私有完整版一体机启动脚本"
-    },
-    {
       "path": "server/test/export-open-core-static.test.js",
       "reason": "仅验证根工作区导出契约，导出器本身不属于公开核心"
     }
   ],
   "privateSourceManifest": {
-    "count": 502,
+    "count": 501,
     "note": "完整清单仅保存在私有仓库 EXPORT-REPORT.json"
   },
   "excludedDirectories": {
@@ -1447,11 +1464,11 @@
     }
   },
   "excludedFromPublic": {
-    "count": 641,
+    "count": 639,
     "reasons": {
       "not-in-strict-export-allowlists": 187,
       "sensitive-file-denied": 1,
-      "private-provider-protocol-test-or-doc-snapshot": 453
+      "private-provider-protocol-test-or-doc-snapshot": 451
     }
   },
   "publicUnresolvedImports": [],
@@ -1475,8 +1492,8 @@
   "secretScan": {
     "public": {
       "status": "PASS",
-      "scannedFiles": 260,
-      "totalFiles": 260,
+      "scannedFiles": 263,
+      "totalFiles": 263,
       "findings": [],
       "reviewFindings": [],
       "reviewedTestFixtures": 54,

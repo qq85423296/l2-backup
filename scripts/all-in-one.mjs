@@ -315,7 +315,7 @@ function supervise(runtime, protocol) {
   process.stderr.write(`[all-in-one] 已发起控制面与 Agent；内部 HTTP 端口为 ${PORT}\n`)
 }
 
-async function main() {
+export async function main() {
   await prepareDirectories()
   const runtime = await loadOrCreateRuntime()
   // Detection is read-only on every start. The established runtime file remains

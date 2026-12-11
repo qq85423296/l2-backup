@@ -2,7 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import os from 'node:os'
-import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url))
+
+const execFileAsync = promisify(execFile)
 
 async function readRuntimeForTest(root) {
   const module = await import(`../../scripts/all-in-one.mjs?test=${encodeURIComponent(root)}`)
@@ -57,4 +64,19 @@ test('runtime content and key material remain unchanged after permission recover
   assert.deepEqual(Object.keys(value).sort(), ['BACKUP_MASTER_KEY', 'BOOTSTRAP_AGENT_TOKEN', 'CONTROL_BACKUP_KEY'])
   assert.equal(await readFile(file, 'utf8'), before)
   assert.equal((await stat(file)).mode & 0o777, 0o600)
+})
+
+test('start explicitly invokes the exported launcher main instead of relying on import.meta.main', async t => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'l2-start-entrypoint-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  await mkdir(path.join(base, 'scripts'), { recursive: true })
+  await copyFile(path.resolve(TEST_DIR, '../../start'), path.join(base, 'start'))
+  await writeFile(path.join(base, 'scripts', 'all-in-one.mjs'), `
+    import { writeFile } from 'node:fs/promises'
+    export async function main() {
+      await writeFile(process.env.APP_ROOT + '/started.txt', 'started')
+    }
+  `)
+  await execFileAsync(process.execPath, ['start'], { cwd: base, env: { ...process.env, APP_ROOT: '' } })
+  assert.equal(await readFile(path.join(base, 'started.txt'), 'utf8'), 'started')
 })

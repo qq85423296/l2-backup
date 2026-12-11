@@ -1,6 +1,6 @@
 {
   "name": "l2-cloud-backup-agent",
-  "version": "0.2.40",
+  "version": "0.2.41",
   "private": true,
   "type": "module",
   "description": "L2云备份 Agent and local-fs provider (Node.js built-ins only)",

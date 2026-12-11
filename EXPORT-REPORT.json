@@ -4,14 +4,14 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-11T11:01:16.139Z",
+  "generatedAt": "2026-12-11T11:21:21.269Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
   "providersSeparated": {
     "count": 10
   },
-  "publicFileCount": 263,
+  "publicFileCount": 264,
   "privateFileCount": 505,
   "publicSourceManifest": [
     {
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "ca37944a7b54b4cb31c4fb2402f6ed372f43992cbbfdf299b9d626c55f42c126"
+      "sha256": "d3ea3383bce69b53d1a48b6a3121b9a5e7155739f5f1526564fda44536157d07"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "3b17aeacb82e7268adf24b6ea6326cd745a345ed29014d6bddc8a54361756a7e"
+      "sha256": "35122c86f28093fa5d68b1b2b573fb46efb6e94de25d46e248a9507a2e49c6cd"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -401,8 +401,8 @@
     },
     {
       "path": "admin-prototype/src/views/workspace/TasksPage.vue",
-      "bytes": 44000,
-      "sha256": "c9fd4cce792f7f3cd61ec416a978dcfa51f144556c3c172c9229531397782ebf"
+      "bytes": 44299,
+      "sha256": "d51a1800fabc0b03b9dfc29ddd117fde45f1fad9a32ba671f0d41a785a0de32a"
     },
     {
       "path": "admin-prototype/test/api-csrf.test.mjs",
@@ -433,6 +433,11 @@
       "path": "admin-prototype/test/setup.test.mjs",
       "bytes": 3570,
       "sha256": "3602215566ab5b2ef5c73301fc8ed4b76d04de8507ca233d0890244b0a3fb583"
+    },
+    {
+      "path": "admin-prototype/test/tasks-controls.test.mjs",
+      "bytes": 842,
+      "sha256": "ed3b7f899b8118761564f39be3e26365f59aee8efdebfe67daa188c59aa46381"
     },
     {
       "path": "admin-prototype/test/users-page.test.mjs",
@@ -472,7 +477,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "7bda95da81bca6022940bc78a1f440736508d6762e6c1948bea0ac643c0dfd0b"
+      "sha256": "0684fbac0d593f5ec42137cf654ed20371bfb25ec445aa999148aa56ab738d26"
     },
     {
       "path": "agent/src/agent.js",
@@ -742,7 +747,7 @@
     {
       "path": "server/package.json",
       "bytes": 1618,
-      "sha256": "bd2dc992521011059ee8f1eaa773a055b8aab8ce55de137afb2dfb8c3184ee96"
+      "sha256": "7b0064bcc16f7a98a9ba3658c7ad7acbfced5f09aa92ad40f4c64c2aa732d511"
     },
     {
       "path": "server/src/app.js",
@@ -846,8 +851,8 @@
     },
     {
       "path": "server/src/services/agent.js",
-      "bytes": 40864,
-      "sha256": "1bdcae17b5456e9edb33f64f891fba96147b78ec371a7271c89cb62feedbb87c"
+      "bytes": 41223,
+      "sha256": "e35ce94a11ec0556238ebe6cf4301fd954be62e533e9ccf49fe73cb1130ff438"
     },
     {
       "path": "server/src/services/apprise-bridge.py",
@@ -876,8 +881,8 @@
     },
     {
       "path": "server/src/services/control.js",
-      "bytes": 46117,
-      "sha256": "1867e327f6399dac0a97ba937eb8b0960623bc04d53ca6f69e6569d397ea827b"
+      "bytes": 46107,
+      "sha256": "b76413b1f84dd1d18f122e4af7ba02b867365857b09686ddd0d15d55395a61a0"
     },
     {
       "path": "server/src/services/direct-storage-auth.js",
@@ -1101,8 +1106,8 @@
     },
     {
       "path": "server/test/create-task-auto-apply.test.js",
-      "bytes": 3573,
-      "sha256": "2cd7e8efc017c35fb4341f3265cc663099ec828bb8173d9ff5d3a15f24b101a7"
+      "bytes": 5416,
+      "sha256": "ce6b78115cb5e0b52d49bbbdb9e3f28b38b3eaefab2d05ce9a611c2c42d262f5"
     },
     {
       "path": "server/test/crypto.test.js",
@@ -1388,8 +1393,8 @@
     },
     {
       "path": "server/src/services/control.js",
-      "originalSha256": "1867e327f6399dac0a97ba937eb8b0960623bc04d53ca6f69e6569d397ea827b",
-      "adaptedSha256": "b66b994154f62c7cc166a99e930f0748627de12a4fcb6a544692de36dcc6fc30",
+      "originalSha256": "b76413b1f84dd1d18f122e4af7ba02b867365857b09686ddd0d15d55395a61a0",
+      "adaptedSha256": "b1a1ba8148aabd14019f2ed144bd6d0eb2722c9ab2c6a1beb800c0cd38216841",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1400,8 +1405,8 @@
     },
     {
       "path": "server/src/services/agent.js",
-      "originalSha256": "1bdcae17b5456e9edb33f64f891fba96147b78ec371a7271c89cb62feedbb87c",
-      "adaptedSha256": "23f7f977bf5030ff0760ca7b7cd4d13cf16577cb6cf5cc81888abd42a9b24fe9",
+      "originalSha256": "e35ce94a11ec0556238ebe6cf4301fd954be62e533e9ccf49fe73cb1130ff438",
+      "adaptedSha256": "fc3611d9ced502db82c3d61d337c354c5b40adc6840e82a87700d4ff336f52a4",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1492,8 +1497,8 @@
   "secretScan": {
     "public": {
       "status": "PASS",
-      "scannedFiles": 263,
-      "totalFiles": 263,
+      "scannedFiles": 264,
+      "totalFiles": 264,
       "findings": [],
       "reviewFindings": [],
       "reviewedTestFixtures": 54,

@@ -3,6 +3,7 @@ import { ApiError } from '../lib/errors.js'
 import { canonicalize } from '../lib/json.js'
 import { randomToken, sha256 } from '../lib/crypto.js'
 import { nowIso, transaction } from '../db.js'
+import { nextScheduledRun } from '../lib/time.js'
 import { runDto, updateDownloadRestoreForAck } from './control.js'
 import { ensureRecoveryEvidenceSchema } from './recovery-evidence.js'
 import { updateScanPreviewForAck } from './scan-previews.js'
@@ -189,7 +190,12 @@ export function ackConfig(db, node, body) {
     if (!task) throw new ApiError(404, 'TASK_NOT_FOUND', '任务不存在或不属于认证节点')
     if (task.desired_version !== configVersion) throw new ApiError(409, 'CONFIG_VERSION_CONFLICT', 'ACK 配置版本不是当前期望版本')
     if (body.status === 'APPLIED') {
-      db.prepare("UPDATE backup_tasks SET applied_version=?,config_status='已应用',last_result='配置已应用',last_tone='success',updated_at=? WHERE id=?").run(configVersion, nowIso(), task.id)
+      // 配置应用保留用户原来的启用状态；ACK 后按最新计划恢复下次执行时间。
+      const nextRun = task.enabled && !task.manual_only
+        ? nextScheduledRun(JSON.parse(task.schedule_json), task.timezone)
+        : null
+      db.prepare("UPDATE backup_tasks SET applied_version=?,config_status='已应用',next_run=?,planned_next_run=?,last_result='配置已应用',last_tone='success',updated_at=? WHERE id=?")
+        .run(configVersion, nextRun, nextRun, nowIso(), task.id)
       db.prepare('UPDATE nodes SET applied_version=MAX(applied_version,?),updated_at=? WHERE id=?').run(configVersion, nowIso(), node.id)
     } else {
       const reason = String(body.reason || '未提供具体原因').slice(0, 1000)

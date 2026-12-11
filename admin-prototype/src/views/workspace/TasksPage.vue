@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { AlarmClock, CircleCheck, Delete, EditPen, List, Plus, VideoPlay, Warning } from '@element-plus/icons-vue'
+import { AlarmClock, CircleCheck, Delete, EditPen, List, Plus, VideoPause, VideoPlay, Warning } from '@element-plus/icons-vue'
 import PageHeader from '../../components/PageHeader.vue'
 import MetricCard from '../../components/MetricCard.vue'
 import PanelCard from '../../components/PanelCard.vue'
@@ -589,8 +589,9 @@ onBeforeUnmount(() => {
         <ElTableColumn label="备份目标路径" min-width="240" show-overflow-tooltip><template #default="{ row }"><code class="cell-main task-target-path" data-testid="task-target">{{ taskTarget(row) }}</code></template></ElTableColumn>
         <ElTableColumn label="最近结果" width="110"><template #default="{ row }"><StatusTag :status="lastResultLabel(row)" :type="row.lastTone" /></template></ElTableColumn>
         <ElTableColumn label="任务状态" width="110"><template #default="{ row }"><StatusTag :status="taskStateLabel(row)" :type="taskStateTone(row)" /></template></ElTableColumn>
-        <ElTableColumn label="操作" width="360" :fixed="isMobile ? false : 'right'">
+        <ElTableColumn label="操作" width="440" :fixed="isMobile ? false : 'right'">
           <template #default="{ row }"><div class="table-actions">
+            <ElButton v-if="isRealMode && !row.manualOnly" text :type="row.enabled ? 'warning' : 'success'" :loading="changingTaskIds.includes(row.id)" :icon="row.enabled ? VideoPause : VideoPlay" @click="toggleTask(row, !row.enabled)">{{ row.enabled ? '暂停' : '启用' }}</ElButton>
             <ElTooltip :disabled="!runBlockReason(row)" :content="runBlockReason(row)"><span><ElButton text type="primary" :disabled="Boolean(runBlockReason(row))" :loading="runningTaskIds.includes(row.id) || applyingTaskIds.includes(row.id)" :icon="VideoPlay" @click="runTask(row)">立即执行</ElButton></span></ElTooltip>
             <ElTooltip v-if="isRealMode" :disabled="!row.enabled" content="仅已暂停任务可编辑配置"><span><ElButton text type="primary" :icon="EditPen" :disabled="row.enabled" @click="startEdit(row)">编辑</ElButton></span></ElTooltip>
             <ElButton v-if="canBrowseTask(row)" text @click="browseTaskBackups(row)">查看备份</ElButton>

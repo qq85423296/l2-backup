@@ -170,7 +170,7 @@ function applyTaskInTransaction(db, auth, taskId, requestId) {
     if (!node.enabled) throw new ApiError(409, 'NODE_DISABLED', '节点已禁用')
     const version = node.config_version + 1
     db.prepare('UPDATE nodes SET config_version=?,updated_at=? WHERE id=?').run(version, nowIso(), node.id)
-    db.prepare(`UPDATE backup_tasks SET apply_requested=1,desired_version=?,config_status='待应用',enabled=0,next_run=NULL,updated_at=? WHERE id=?`)
+    db.prepare(`UPDATE backup_tasks SET apply_requested=1,desired_version=?,config_status='待应用',next_run=NULL,updated_at=? WHERE id=?`)
       .run(version, nowIso(), task.id)
     audit(db, auth, '请求应用任务配置', task.id, requestId, '已受理')
     return { taskId, configVersion: `v${version}`, status: '待应用' }

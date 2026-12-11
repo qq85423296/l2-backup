@@ -18,6 +18,7 @@ test('update restart supervisor starts the new version when no external manager 
   await writeFile(path.join(base, 'start'), `
     import { writeFile } from 'node:fs/promises'
     await writeFile(new URL('./started.txt', import.meta.url), 'started')
+    await writeFile(new URL('./started-port.txt', import.meta.url), process.env.PORT || '')
   `)
   const exited = spawn(process.execPath, ['-e', ''])
   const oldPid = exited.pid
@@ -37,6 +38,7 @@ test('update restart supervisor starts the new version when no external manager 
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   assert.equal(marker, 'started')
+  assert.equal(await readFile(path.join(base, 'started-port.txt'), 'utf8'), String(port))
   const restartedPid = await readFile(path.join(base, 'data', 'control', 'updates', 'restarted.pid'), 'utf8')
   assert.match(restartedPid, /^\d+\n$/)
 })

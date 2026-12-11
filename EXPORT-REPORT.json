@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-11T11:44:21.163Z",
+  "generatedAt": "2026-12-11T12:05:25.608Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "fdbb16836f414b2a22088c1a7bf2f47e95a360d07f74697c296e5e53fbbc844b"
+      "sha256": "fbe85d641760fa4090e8ebd230969351a828e716a45f459d5279d865ac4ff2f1"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "312c6249d4ebf5d6e18e74b96ad8f57983d184c0abc54f1eab298c3b064b85fc"
+      "sha256": "51bec6890e642c62b38e2c33a2484dd43fa1e356f6fe061a0504c212166cf0ff"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -477,7 +477,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "600b745d305060505fb3fe9402486c419c8a113943b7f7ec28db7f153d3ef2ca"
+      "sha256": "91c41c835e877bf746f1263cd11257cf4855039ef573482f2adaf303b6d1706f"
     },
     {
       "path": "agent/src/agent.js",
@@ -746,13 +746,13 @@
     },
     {
       "path": "scripts/restart-after-update.mjs",
-      "bytes": 1982,
-      "sha256": "07c1f1fc5477568555d74d2c9b752685b9b2007c41f63f6c29805e8830bb36df"
+      "bytes": 2235,
+      "sha256": "8be161788c9f412a7f91f08e1c0e7f0d872f5408b8cd89a5172ea328d3a8e19f"
     },
     {
       "path": "server/package.json",
       "bytes": 1652,
-      "sha256": "8b6bc390265cbdbf7bcaee47d717582977034e87b1eb4c75cb7da4b68679637e"
+      "sha256": "5943a570040edc4b4ce83eb36c3bbe3b8c150d277df3ab1ac95bd5556be7dead"
     },
     {
       "path": "server/src/app.js",
@@ -1216,8 +1216,8 @@
     },
     {
       "path": "server/test/restart-after-update.test.js",
-      "bytes": 2015,
-      "sha256": "47204ab80ed207f8ec1fc9849b6df9b7c54361e63178421eafc6edef5e8b98cf"
+      "bytes": 2197,
+      "sha256": "2695c04115801041dbde72cf341e52ca63b7caf234e28ce7d9a91c45fe5b3a22"
     },
     {
       "path": "server/test/run-stream.test.js",

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 const [coreRoot, healthUrl, expectedVersion, serverPidText] = process.argv.slice(2)
@@ -46,13 +46,16 @@ while (Date.now() < externalDeadline) {
 }
 if (await healthy()) process.exit(0)
 
+const stateDir = path.join(coreRoot, 'data', 'control', 'updates')
+mkdirSync(stateDir, { recursive: true, mode: 0o700 })
+const logFd = openSync(path.join(stateDir, 'restarted.log'), 'w', 0o600)
+const port = new URL(healthUrl).port || '41008'
 const child = spawn(process.execPath, [path.join(coreRoot, 'start')], {
   cwd: coreRoot,
   detached: true,
-  stdio: 'ignore',
-  env: { ...process.env, APP_ROOT: coreRoot },
+  stdio: ['ignore', logFd, logFd],
+  env: { ...process.env, APP_ROOT: coreRoot, PORT: port },
 })
+try { closeSync(logFd) } catch { /* the child owns its duplicated descriptors */ }
 child.unref()
-const stateDir = path.join(coreRoot, 'data', 'control', 'updates')
-mkdirSync(stateDir, { recursive: true, mode: 0o700 })
 writeFileSync(path.join(stateDir, 'restarted.pid'), `${child.pid}\n`, { mode: 0o600 })

@@ -528,10 +528,14 @@ export class BackupAgent {
   }
 
   async openDirectCredential(credential, providerId = this.config.provider) {
+    // 当前默认是 local-fs 时，config.plugin 通常没有云盘 spoolDir。切换外部
+    // Provider 必须同时派生独立的绝对暂存目录，不能让旧插件收到空路径。
+    const spoolDir = path.resolve(this.config.plugin?.spoolDir
+      || path.join(this.config.stateDir, 'spool', providerId));
     return openProvider({
       ...this.config,
       provider: providerId,
-      plugin: { ...(this.config.plugin || {}), id: providerId, authMode: DIRECT_AUTH_MODE },
+      plugin: { ...(this.config.plugin || {}), id: providerId, authMode: DIRECT_AUTH_MODE, spoolDir },
       credential,
     }, {
       pluginRegistry: this.pluginRegistry,

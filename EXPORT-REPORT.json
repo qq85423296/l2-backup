@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-11T12:05:25.608Z",
+  "generatedAt": "2026-12-11T15:57:01.754Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "fbe85d641760fa4090e8ebd230969351a828e716a45f459d5279d865ac4ff2f1"
+      "sha256": "c922442914b791021757e8695e61145d6846ec2b66fa4b65579e8372ea0ef0f7"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "51bec6890e642c62b38e2c33a2484dd43fa1e356f6fe061a0504c212166cf0ff"
+      "sha256": "2f05f76c0d1962048ecb1652f30ccc72eae255f0fb97f5b3e59ce95afea4fb43"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -477,12 +477,12 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "91c41c835e877bf746f1263cd11257cf4855039ef573482f2adaf303b6d1706f"
+      "sha256": "cc502908d66c4e185c52a8f4e30bcd6ab20eff3a9ff4f252b413f8f0c7ce5a07"
     },
     {
       "path": "agent/src/agent.js",
-      "bytes": 160837,
-      "sha256": "30af92a29659effb5826a335010b4810839f4b640715de8b41c49714bb6e192e"
+      "bytes": 162945,
+      "sha256": "316d72ad8039d4395b589bad6031339f840b75ea168c3f5b9210965bfb5da1b6"
     },
     {
       "path": "agent/src/backup-zip.js",
@@ -631,8 +631,8 @@
     },
     {
       "path": "agent/test/agent.test.js",
-      "bytes": 37950,
-      "sha256": "ba4a3cd1bf53b37c32b22e736e1834ae123d0ce87bac46d9c7becf46b1c30ce0"
+      "bytes": 43903,
+      "sha256": "27593d304d85c0f8dc87c3062cfef72fad01943b799713bb7b81daa827428273"
     },
     {
       "path": "agent/test/backup-zip.test.js",
@@ -752,7 +752,7 @@
     {
       "path": "server/package.json",
       "bytes": 1652,
-      "sha256": "5943a570040edc4b4ce83eb36c3bbe3b8c150d277df3ab1ac95bd5556be7dead"
+      "sha256": "40a59ff8e29b73bb682bd267357058d039d8b1f77f8c80a9aa42ec6c44697e86"
     },
     {
       "path": "server/src/app.js",

@@ -12,6 +12,7 @@ import { StateStore } from '../src/state.js';
 import { AgentError } from '../src/errors.js';
 import { loadAgentConfig } from '../src/config.js';
 import { directBackup } from '../src/backup.js';
+import { CloudDrivePluginRegistry } from '../src/plugins/registry.js';
 
 async function agentFixture(t) {
   const base = await mkdtemp(path.join(os.tmpdir(), 'ydy-agent-test-'));
@@ -728,4 +729,125 @@ test('云盘绑定下显式云盘任务仍要求显式 encrypted，且不写本�
   await assert.rejects(f.agent.processCommand(command), { code: 'INVALID_CONFIG' });
   assert.deepEqual(f.provider.calls, NO_CLOUD_CALLS);
   await assert.rejects(readFile(path.join(f.localRepository, 'versions', 'run-cloud-task', 'descriptor.json')), { code: 'ENOENT' });
+});
+
+test('local-fs Agent 按任务已注册能力校验外部 Provider，而非强制全局绑定一致', async (t) => {
+  const f = await agentFixture(t);
+  const registry = new CloudDrivePluginRegistry({ includeBuiltins: false });
+  registry.installExternal('external-drive', {
+    version: '1.0.0',
+    statefulFactory: async () => { throw new Error('配置校验不得打开云盘或读取凭据'); },
+    capabilities: { accountAuth: true, backupDraft: true },
+  });
+  const agent = new BackupAgent({ config: f.config, controlClient: genericControlDouble(), pluginRegistry: registry });
+  await agent.init();
+  const task = {
+    id: 'multi-provider-config', provider: 'external-drive', targetAccountId: 'account-a',
+    sourcePaths: [f.sourceRoot], account: { rootRef: 'external-root', authGeneration: 1 },
+    filters: {}, targets: [], enabled: true,
+  };
+  const errors = await agent.validateConfig({ configVersion: 1, tasks: [task] });
+  assert.equal(errors.size, 0, JSON.stringify([...errors]));
+
+  registry.installExternal('without-backup', {
+    version: '1.0.0', statefulFactory: async () => ({}), capabilities: { accountAuth: true },
+  });
+  const missing = await agent.validateConfig({
+    configVersion: 2,
+    tasks: [
+      { ...task, id: 'missing-provider', provider: 'not-installed' },
+      { ...task, id: 'missing-backup', provider: 'without-backup' },
+    ],
+  });
+  assert.equal(missing.get('missing-provider')?.code, 'CAPABILITY_UNAVAILABLE');
+  assert.equal(missing.get('missing-backup')?.code, 'CAPABILITY_UNAVAILABLE');
+});
+
+test('立即执行为外部任务打开对应 Provider，并保留 local-fs 全局实例', async (t) => {
+  const f = await agentFixture(t);
+  const registry = new CloudDrivePluginRegistry({ includeBuiltins: false });
+  const calls = { opened: 0, account: 0, binding: 0, lock: 0 };
+  let factoryOptions;
+  const selected = {
+    id: 'external-drive', type: 'plugin',
+    capabilities: {
+      accountBrowse: true, accountAuth: true, backupDraft: true,
+      runtimeAuthorized: false, unattendedWrite: true,
+    },
+    async accountStatus() { return { authorized: true, status: 'READY' }; },
+    async useAccount(input) {
+      calls.account += 1;
+      assert.equal(input.accountId, 'account-a');
+      return {};
+    },
+    validateTaskBinding({ task }) {
+      calls.binding += 1;
+      assert.equal(task.provider, 'external-drive');
+    },
+    async createBackupDraft() { throw new Error('备份锁测试不应进入草稿创建'); },
+    async acquireBackupLock() {
+      calls.lock += 1;
+      throw new AgentError('TEST_SELECTED_PROVIDER', '已在选中的 Provider 到达备份入口');
+    },
+  };
+  registry.installExternal('external-drive', {
+    version: '1.0.0',
+    statefulFactory: async (options) => { calls.opened += 1; factoryOptions = options; return selected; },
+    capabilities: { accountAuth: true, backupDraft: true },
+  });
+  const agent = new BackupAgent({ config: f.config, controlClient: genericControlDouble(), pluginRegistry: registry });
+  await agent.init();
+  const originalProvider = agent.provider;
+  const task = {
+    id: 'multi-provider-run', provider: 'external-drive', targetAccountId: 'account-a',
+    sourcePaths: [f.sourceRoot], account: { rootRef: 'external-root', authGeneration: 1 },
+    filters: {}, targets: [], encrypted: true, manualOnly: true,
+  };
+  await agent.processCommand({
+    id: 'multi-provider-run-command', type: 'BACKUP_RUN',
+    payload: {
+      runId: 'multi-provider-run-id', taskId: task.id, task, provider: 'external-drive',
+      accountId: 'account-a', targetAccountId: 'account-a', manualTest: true,
+      credential: { account: 'account-a', token: 'test-only-not-a-real-secret' },
+    },
+  });
+  const stored = agent.state.getCommand('multi-provider-run-command');
+  assert.equal(stored.result.error?.code, 'TEST_SELECTED_PROVIDER', JSON.stringify(stored.result));
+  assert.deepEqual(calls, { opened: 1, account: 1, binding: 1, lock: 1 });
+  assert.equal(factoryOptions.credential.account, 'account-a');
+  assert.equal(factoryOptions.spoolDir, path.join(f.config.stateDir, 'spool', 'external-drive'));
+  assert.ok(path.isAbsolute(factoryOptions.spoolDir));
+  assert.equal(agent.provider, originalProvider);
+});
+
+test('外部 Provider 打开失败会结束并 ACK 本次运行，不停留在执行中', async (t) => {
+  const f = await agentFixture(t);
+  const registry = new CloudDrivePluginRegistry({ includeBuiltins: false });
+  registry.installExternal('external-drive', {
+    version: '1.0.0',
+    statefulFactory: async () => { throw new AgentError('AUTH_REQUIRED', '测试凭据已经失效'); },
+    capabilities: { accountAuth: true, backupDraft: true },
+  });
+  const stateDir = path.join(f.base, 'state-open-failure');
+  const config = { ...f.config, stateDir, healthFile: path.join(stateDir, 'health.json') };
+  const agent = new BackupAgent({ config, controlClient: genericControlDouble(), pluginRegistry: registry });
+  await agent.init();
+  const task = {
+    id: 'provider-open-failure', provider: 'external-drive', targetAccountId: 'account-a',
+    sourcePaths: [f.sourceRoot], account: { rootRef: 'external-root', authGeneration: 1 },
+    encrypted: true, manualOnly: true,
+  };
+  await agent.processCommand({
+    id: 'provider-open-failure-command', type: 'BACKUP_RUN',
+    payload: {
+      runId: 'provider-open-failure-run', taskId: task.id, task, provider: 'external-drive',
+      accountId: 'account-a', targetAccountId: 'account-a', manualTest: true,
+      credential: { account: 'account-a', token: 'test-only-not-a-real-secret' },
+    },
+  });
+  const stored = agent.state.getCommand('provider-open-failure-command');
+  assert.equal(stored.state, 'FAILED');
+  assert.equal(stored.result.error.code, 'AUTH_REQUIRED');
+  assert.equal(stored.result.runId, 'provider-open-failure-run');
+  assert.equal(agent.provider.type, 'local-fs');
 });

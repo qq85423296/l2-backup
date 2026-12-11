@@ -18,7 +18,7 @@ import { assertDirectoryCapacity } from './capacity.js';
 import { encryptionContext, unwrapDataKey } from './crypto.js';
 import { atomicWriteFile, copyFileVerified, hashFile, pathLstat, sleep, writeJsonAtomic } from './fs-utils.js';
 import { normalizeFilters } from './config.js';
-import { supportsProviderCapability } from './provider-capabilities.js';
+import { providerSupports, supportsProviderCapability } from './provider-capabilities.js';
 import { createResourceMetricsSampler, detectContainerEnvironment, normalizeHeartbeatMetrics } from './metrics.js';
 import { completeManualUpload, prepareManualUpload } from './manual-upload.js';
 import { cloudDrivePluginRegistry, DIRECT_AUTH_MODE } from './plugins/registry.js';
@@ -546,7 +546,7 @@ export class BackupAgent {
   }
 
   async providerForCommand(payload = {}, task = null) {
-    const requested = payload.provider || this.config.provider;
+    const requested = payload.provider || task?.provider || this.config.provider;
     if (requested === this.config.provider) {
       if (this.directMode?.() !== true) return this.provider || openProvider(this.config);
       const input = cloudAccountInput(payload, task);
@@ -865,19 +865,26 @@ export class BackupAgent {
         const taskFilters = filtersOf(task, {});
         const targets = task.targets || [];
         if (task.provider && task.provider !== 'local-fs') {
-          // 云盘任务只与当前绑定的云盘 Provider 比对能力与账号坐标；已停用
-          // 的历史任务不得阻塞新节点，但能力不足必须如实拒绝。
+          // 有状态旧绑定仍做完整的账号坐标校验；direct/stateful 外部插件则允许
+          // 同一个 Agent 承载多个 Provider，执行命令时再用保险库凭据打开实例。
+          // 配置阶段不打开云盘、不要求把任务 Provider 写成全局 AGENT_PROVIDER。
           if (task.enabled === false && task.provider !== this.config.provider) continue;
-          if (task.provider !== this.config.provider
-            || !supportsProviderCapability(this.provider, 'accountAuth', 'validateTaskBinding')) {
-            throw new AgentError('CAPABILITY_UNAVAILABLE', '当前 Agent 未绑定该任务要求的存储 Provider 能力');
+          const bound = task.provider === this.config.provider
+            && supportsProviderCapability(this.provider, 'accountAuth', 'validateTaskBinding');
+          const registeredDirect = this.pluginRegistry?.hasDirectProvider?.(task.provider) === true
+            && providerSupports(task.provider, 'accountAuth', { registry: this.pluginRegistry })
+            && providerSupports(task.provider, 'backupDraft', { registry: this.pluginRegistry });
+          if (!bound && !registeredDirect) {
+            throw new AgentError('CAPABILITY_UNAVAILABLE', '当前 Agent 未安装或该存储插件未声明任务所需的授权与备份能力');
           }
           if (taskFilters.watchEnabled === true) {
             throw new AgentError('CAPABILITY_UNAVAILABLE', '云盘任务禁止 watch 自动写入');
           }
-          this.provider.validateTaskBinding({
-            task, state: this.state, config: this.config,
-          });
+          if (bound) {
+            this.provider.validateTaskBinding({
+              task, state: this.state, config: this.config,
+            });
+          }
           for (const target of targets) {
             if (target.provider && target.provider !== task.provider) {
               throw new AgentError('CAPABILITY_UNAVAILABLE', '云盘任务不能混用其他目标 Provider');
@@ -991,17 +998,45 @@ export class BackupAgent {
     const task = this.findTask(payload);
     const taskId = payload.taskId || taskIdOf(task);
     const runId = command.runId || payload.runId || payload.run?.id || command.id;
-    const naming = cloudPackageNaming(this.provider, payload, task, this.config.nodeName);
+    const requestedProvider = explicitStorageProvider(task, payload);
+    const needsTaskProvider = requestedProvider && requestedProvider !== 'local-fs'
+      && this.pluginRegistry?.hasDirectProvider?.(requestedProvider) === true
+      && (requestedProvider !== boundStorageProvider(this.provider, this.config)
+        || !supportsProviderCapability(this.provider, 'accountAuth', 'validateTaskBinding')
+        || !supportsProviderCapability(this.provider, 'backupDraft', 'createBackupDraft'));
+    // 不修改 this.provider：不同任务/账号可以并存，每次执行只使用自己的
+    // Provider 和当次保险库凭据，避免全局切换串号。
+    let provider = this.provider;
+    if (needsTaskProvider) {
+      try {
+        provider = await this.providerForCommand({ ...payload, provider: requestedProvider }, task);
+      } catch (error) {
+        // Provider 打开失败也属于本次运行的终态，不能把已领取命令永久留在
+        // RECEIVED/ACCEPTED；沿用正常失败事件让中心结束对应 run。
+        await this.state.beginCommand(command.id, runId, { taskId });
+        const failure = publicError(error);
+        const stored = await this.state.finishCommand(command.id, {
+          succeeded: false,
+          result: { commandId: command.id, runId, error: failure },
+          message: `${failure.code}: ${failure.message}`,
+          runId,
+          eventPayload: { commandId: command.id, taskId, versionId: runId, error: failure },
+        });
+        await this.ackStoredCommand(stored);
+        return;
+      }
+    }
+    const naming = cloudPackageNaming(provider, payload, task, this.config.nodeName);
     const { accountName, taskName, nodeName: packageNodeName } = naming;
     // 显式 local-fs 任务与云盘绑定隔离；显式未知/未绑定 Provider 在写入前 fail closed。
-    const usesCloudBackup = usesBoundCloudProvider(task, payload, this.provider, this.config, 'createBackupDraft');
+    const usesCloudBackup = usesBoundCloudProvider(task, payload, provider, this.config, 'createBackupDraft');
     const encrypted = resolveBackupEncryption(payload, task, { requireExplicit: usesCloudBackup });
     await this.state.beginCommand(command.id, runId, { taskId });
     let outcome;
     try {
-      assertBoundCloudProvider(task, payload, this.provider, this.config, 'createBackupDraft', '云盘备份');
+      assertBoundCloudProvider(task, payload, provider, this.config, 'createBackupDraft', '云盘备份');
       if (task?.provider && task.provider !== 'local-fs') {
-        if (!supportsProviderCapability(this.provider, 'accountAuth', 'validateTaskBinding')) {
+        if (!supportsProviderCapability(provider, 'accountAuth', 'validateTaskBinding')) {
           throw new AgentError('CAPABILITY_UNAVAILABLE', '显式云盘任务不能回退到其他 Provider');
         }
         if (payload.offline === true) {
@@ -1013,15 +1048,15 @@ export class BackupAgent {
         if (!manualRun && !scheduledRun) {
           throw new AgentError('CAPABILITY_UNAVAILABLE', '云盘备份需要普通手动或在线 scheduled 执行坐标');
         }
-        await useCloudAccount(this.provider, payload, task);
-        if (typeof this.provider.usePackageNaming === 'function') {
-          this.provider.usePackageNaming({
+        await useCloudAccount(provider, payload, task);
+        if (typeof provider.usePackageNaming === 'function') {
+          provider.usePackageNaming({
             nodeName: packageNodeName,
             accountName,
             taskName,
           });
         }
-        this.provider.validateTaskBinding({
+        provider.validateTaskBinding({
           task, payload, state: this.state, config: this.config,
         });
       }
@@ -1041,7 +1076,7 @@ export class BackupAgent {
         sourcePaths,
         sourceRoots: this.config.sourceRoots,
         repositoryRoot: usesCloudBackup ? this.config.repositoryRoot : localRepositoryRoot(this.config, payload, task),
-        provider: usesCloudBackup ? this.provider : undefined,
+        provider: usesCloudBackup ? provider : undefined,
         confirmPlan: confirmPlan || this.confirmProviderPlan,
         replanExpired,
         encrypted,

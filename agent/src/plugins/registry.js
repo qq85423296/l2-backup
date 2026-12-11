@@ -283,6 +283,11 @@ export class CloudDrivePluginRegistry {
     return this.#directRuntime(id)?.hasDirectProvider(id) === true;
   }
 
+  /** 完整备份任务只能使用保留任务生命周期的 stateful Provider。 */
+  hasStatefulProvider(id) {
+    return validId(id) && this.statefulFactories.has(id);
+  }
+
   directAuthorizationProviders() {
     const ids = new Set(this.directRuntime.directAuthorizationProviders());
     for (const [id, runtime] of this.externalDirectRuntimes) {

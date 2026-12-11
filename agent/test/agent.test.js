@@ -726,7 +726,10 @@ test('云盘绑定下显式云盘任务仍要求显式 encrypted，且不写本�
     id: 'command-cloud-task', type: 'BACKUP_RUN',
     payload: { runId: 'run-cloud-task', taskId: task.taskId, task, manualTest: true },
   };
-  await assert.rejects(f.agent.processCommand(command), { code: 'INVALID_CONFIG' });
+  await assert.doesNotReject(f.agent.processCommand(command));
+  const stored = f.agent.state.getCommand(command.id);
+  assert.equal(stored.state, 'FAILED');
+  assert.equal(stored.result.error.code, 'INVALID_CONFIG');
   assert.deepEqual(f.provider.calls, NO_CLOUD_CALLS);
   await assert.rejects(readFile(path.join(f.localRepository, 'versions', 'run-cloud-task', 'descriptor.json')), { code: 'ENOENT' });
 });
@@ -746,21 +749,44 @@ test('local-fs Agent 按任务已注册能力校验外部 Provider，而非强�
     sourcePaths: [f.sourceRoot], account: { rootRef: 'external-root', authGeneration: 1 },
     filters: {}, targets: [], enabled: true,
   };
-  const errors = await agent.validateConfig({ configVersion: 1, tasks: [task] });
+  const errors = await agent.validateConfig({
+    configVersion: 1,
+    tasks: [task, { ...task, id: 'manual-provider-config', enabled: false, manualOnly: true }],
+  });
   assert.equal(errors.size, 0, JSON.stringify([...errors]));
 
   registry.installExternal('without-backup', {
     version: '1.0.0', statefulFactory: async () => ({}), capabilities: { accountAuth: true },
   });
+  registry.installExternal('direct-only', {
+    version: '1.0.0', directModule: { createDirectProvider() {} },
+    capabilities: { accountAuth: true, backupDraft: true },
+  });
   const missing = await agent.validateConfig({
     configVersion: 2,
     tasks: [
-      { ...task, id: 'missing-provider', provider: 'not-installed' },
-      { ...task, id: 'missing-backup', provider: 'without-backup' },
+      { ...task, id: 'missing-provider', provider: 'not-installed', enabled: false },
+      { ...task, id: 'missing-backup', provider: 'without-backup', enabled: false },
+      { ...task, id: 'direct-only-backup', provider: 'direct-only', enabled: false },
     ],
   });
   assert.equal(missing.get('missing-provider')?.code, 'CAPABILITY_UNAVAILABLE');
   assert.equal(missing.get('missing-backup')?.code, 'CAPABILITY_UNAVAILABLE');
+  assert.equal(missing.get('direct-only-backup')?.code, 'CAPABILITY_UNAVAILABLE');
+
+  const boundAgent = new BackupAgent({
+    config: { ...f.config, provider: 'without-backup' },
+    controlClient: genericControlDouble(), pluginRegistry: registry,
+    provider: {
+      id: 'without-backup', type: 'plugin', capabilities: { accountAuth: true },
+      validateTaskBinding() {},
+    },
+  });
+  await boundAgent.init();
+  const boundErrors = await boundAgent.validateConfig({
+    configVersion: 3, tasks: [{ ...task, provider: 'without-backup' }],
+  });
+  assert.equal(boundErrors.get(task.id)?.code, 'CAPABILITY_UNAVAILABLE');
 });
 
 test('立即执行为外部任务打开对应 Provider，并保留 local-fs 全局实例', async (t) => {

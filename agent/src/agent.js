@@ -868,14 +868,19 @@ export class BackupAgent {
           // 有状态旧绑定仍做完整的账号坐标校验；direct/stateful 外部插件则允许
           // 同一个 Agent 承载多个 Provider，执行命令时再用保险库凭据打开实例。
           // 配置阶段不打开云盘、不要求把任务 Provider 写成全局 AGENT_PROVIDER。
-          if (task.enabled === false && task.provider !== this.config.provider) continue;
+          // 暂停和手动测试任务也必须过同一道纯元数据能力校验，避免启用后绕过。
           const bound = task.provider === this.config.provider
             && supportsProviderCapability(this.provider, 'accountAuth', 'validateTaskBinding');
-          const registeredDirect = this.pluginRegistry?.hasDirectProvider?.(task.provider) === true
+          const registeredDirect = this.pluginRegistry?.hasStatefulProvider?.(task.provider) === true
             && providerSupports(task.provider, 'accountAuth', { registry: this.pluginRegistry })
             && providerSupports(task.provider, 'backupDraft', { registry: this.pluginRegistry });
           if (!bound && !registeredDirect) {
             throw new AgentError('CAPABILITY_UNAVAILABLE', '当前 Agent 未安装或该存储插件未声明任务所需的授权与备份能力');
+          }
+          const boundExternal = bound
+            && this.pluginRegistry?.externalRegistration?.(task.provider)?.source === 'external';
+          if (boundExternal && !registeredDirect) {
+            throw new AgentError('CAPABILITY_UNAVAILABLE', '绑定的外部存储插件未声明完整的有状态授权与备份生命周期');
           }
           if (taskFilters.watchEnabled === true) {
             throw new AgentError('CAPABILITY_UNAVAILABLE', '云盘任务禁止 watch 自动写入');
@@ -999,38 +1004,54 @@ export class BackupAgent {
     const taskId = payload.taskId || taskIdOf(task);
     const runId = command.runId || payload.runId || payload.run?.id || command.id;
     const requestedProvider = explicitStorageProvider(task, payload);
+    const externallyRegistered = requestedProvider
+      && this.pluginRegistry?.externalRegistration?.(requestedProvider)?.source === 'external';
+    const taskProviderCapable = requestedProvider
+      && this.pluginRegistry?.hasStatefulProvider?.(requestedProvider) === true
+      && providerSupports(requestedProvider, 'accountAuth', { registry: this.pluginRegistry })
+      && providerSupports(requestedProvider, 'backupDraft', { registry: this.pluginRegistry });
     const needsTaskProvider = requestedProvider && requestedProvider !== 'local-fs'
-      && this.pluginRegistry?.hasDirectProvider?.(requestedProvider) === true
+      && taskProviderCapable
       && (requestedProvider !== boundStorageProvider(this.provider, this.config)
         || !supportsProviderCapability(this.provider, 'accountAuth', 'validateTaskBinding')
         || !supportsProviderCapability(this.provider, 'backupDraft', 'createBackupDraft'));
+    const failPreflight = async (error) => {
+      // 所有执行前错误都结束本次运行并 ACK，禁止已领取命令永久停留在
+      // RECEIVED/ACCEPTED；沿用正常失败事件让中心结束对应 run。
+      await this.state.beginCommand(command.id, runId, { taskId });
+      const failure = publicError(error);
+      const stored = await this.state.finishCommand(command.id, {
+        succeeded: false,
+        result: { commandId: command.id, runId, error: failure },
+        message: `${failure.code}: ${failure.message}`,
+        runId,
+        eventPayload: { commandId: command.id, taskId, versionId: runId, error: failure },
+      });
+      await this.ackStoredCommand(stored);
+    };
     // 不修改 this.provider：不同任务/账号可以并存，每次执行只使用自己的
     // Provider 和当次保险库凭据，避免全局切换串号。
     let provider = this.provider;
-    if (needsTaskProvider) {
-      try {
-        provider = await this.providerForCommand({ ...payload, provider: requestedProvider }, task);
-      } catch (error) {
-        // Provider 打开失败也属于本次运行的终态，不能把已领取命令永久留在
-        // RECEIVED/ACCEPTED；沿用正常失败事件让中心结束对应 run。
-        await this.state.beginCommand(command.id, runId, { taskId });
-        const failure = publicError(error);
-        const stored = await this.state.finishCommand(command.id, {
-          succeeded: false,
-          result: { commandId: command.id, runId, error: failure },
-          message: `${failure.code}: ${failure.message}`,
-          runId,
-          eventPayload: { commandId: command.id, taskId, versionId: runId, error: failure },
-        });
-        await this.ackStoredCommand(stored);
-        return;
+    let naming;
+    let usesCloudBackup;
+    let encrypted;
+    try {
+      if (requestedProvider && requestedProvider !== 'local-fs'
+        && externallyRegistered && !taskProviderCapable) {
+        throw new AgentError('CAPABILITY_UNAVAILABLE', '外部存储插件未声明完整的有状态授权与备份生命周期');
       }
+      if (needsTaskProvider) {
+        provider = await this.providerForCommand({ ...payload, provider: requestedProvider }, task);
+      }
+      naming = cloudPackageNaming(provider, payload, task, this.config.nodeName);
+      // 显式 local-fs 任务与云盘绑定隔离；显式未知/未绑定 Provider 在写入前 fail closed。
+      usesCloudBackup = usesBoundCloudProvider(task, payload, provider, this.config, 'createBackupDraft');
+      encrypted = resolveBackupEncryption(payload, task, { requireExplicit: usesCloudBackup });
+    } catch (error) {
+      await failPreflight(error);
+      return;
     }
-    const naming = cloudPackageNaming(provider, payload, task, this.config.nodeName);
     const { accountName, taskName, nodeName: packageNodeName } = naming;
-    // 显式 local-fs 任务与云盘绑定隔离；显式未知/未绑定 Provider 在写入前 fail closed。
-    const usesCloudBackup = usesBoundCloudProvider(task, payload, provider, this.config, 'createBackupDraft');
-    const encrypted = resolveBackupEncryption(payload, task, { requireExplicit: usesCloudBackup });
     await this.state.beginCommand(command.id, runId, { taskId });
     let outcome;
     try {

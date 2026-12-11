@@ -4,14 +4,14 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-11T11:21:21.269Z",
+  "generatedAt": "2026-12-11T11:44:21.163Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
   "providersSeparated": {
     "count": 10
   },
-  "publicFileCount": 264,
+  "publicFileCount": 266,
   "privateFileCount": 505,
   "publicSourceManifest": [
     {
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "d3ea3383bce69b53d1a48b6a3121b9a5e7155739f5f1526564fda44536157d07"
+      "sha256": "fdbb16836f414b2a22088c1a7bf2f47e95a360d07f74697c296e5e53fbbc844b"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "35122c86f28093fa5d68b1b2b573fb46efb6e94de25d46e248a9507a2e49c6cd"
+      "sha256": "312c6249d4ebf5d6e18e74b96ad8f57983d184c0abc54f1eab298c3b064b85fc"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -477,7 +477,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "0684fbac0d593f5ec42137cf654ed20371bfb25ec445aa999148aa56ab738d26"
+      "sha256": "600b745d305060505fb3fe9402486c419c8a113943b7f7ec28db7f153d3ef2ca"
     },
     {
       "path": "agent/src/agent.js",
@@ -726,8 +726,8 @@
     },
     {
       "path": "scripts/apply-core-update.mjs",
-      "bytes": 21683,
-      "sha256": "424a6f6964fde44433c3d94c71b08be3de85254fbf9016c8da988c9de52df2a6"
+      "bytes": 22345,
+      "sha256": "8cd8ca9c883eb815ac25491b0e139e1926dcdb98608f260f68559e225e5be76b"
     },
     {
       "path": "scripts/build-agent-installer.mjs",
@@ -745,9 +745,14 @@
       "sha256": "b8b1244715327d0a1919b632033f78e42aa72c6c9c03ae50e882d6df78cdea78"
     },
     {
+      "path": "scripts/restart-after-update.mjs",
+      "bytes": 1982,
+      "sha256": "07c1f1fc5477568555d74d2c9b752685b9b2007c41f63f6c29805e8830bb36df"
+    },
+    {
       "path": "server/package.json",
-      "bytes": 1618,
-      "sha256": "7b0064bcc16f7a98a9ba3658c7ad7acbfced5f09aa92ad40f4c64c2aa732d511"
+      "bytes": 1652,
+      "sha256": "8b6bc390265cbdbf7bcaee47d717582977034e87b1eb4c75cb7da4b68679637e"
     },
     {
       "path": "server/src/app.js",
@@ -1210,6 +1215,11 @@
       "sha256": "4c4ff371957f4415f3a75e4943016f5f16e001741631c432e92cd449e7fe476d"
     },
     {
+      "path": "server/test/restart-after-update.test.js",
+      "bytes": 2015,
+      "sha256": "47204ab80ed207f8ec1fc9849b6df9b7c54361e63178421eafc6edef5e8b98cf"
+    },
+    {
       "path": "server/test/run-stream.test.js",
       "bytes": 3288,
       "sha256": "359f4a98c767bd6e9494b7ba2f48ee916ccda84ff4028247774b86cceff4407e"
@@ -1497,8 +1507,8 @@
   "secretScan": {
     "public": {
       "status": "PASS",
-      "scannedFiles": 264,
-      "totalFiles": 264,
+      "scannedFiles": 266,
+      "totalFiles": 266,
       "findings": [],
       "reviewFindings": [],
       "reviewedTestFixtures": 54,

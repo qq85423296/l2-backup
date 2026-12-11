@@ -316,6 +316,17 @@ async function runConfiguredCommand(command, request, rollback = false) {
 
 async function defaultRestart(request) {
   if (request.restartCommand?.length) return runConfiguredCommand(request.restartCommand, request, request.rollback === true)
+  // 宝塔等管理器不一定会在进程退出后自动拉起。先启动一个无凭据的本地监督器，
+  // 它等待旧进程退出；若管理器已恢复则退出，否则直接用当前 Node 启动新版本。
+  const supervisorPath = path.join(request.coreRoot, 'scripts', 'restart-after-update.mjs')
+  const child = spawn(process.execPath, [
+    supervisorPath, request.coreRoot, request.healthUrl, request.release.version, String(request.serverPid),
+  ], { cwd: request.coreRoot, detached: true, stdio: 'ignore' })
+  await new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('spawn', resolve)
+  })
+  child.unref()
   try { process.kill(request.serverPid, 'SIGTERM') } catch (error) {
     if (error?.code !== 'ESRCH') throw error
   }

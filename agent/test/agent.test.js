@@ -821,7 +821,10 @@ test('立即执行为外部任务打开对应 Provider，并保留 local-fs 全�
     statefulFactory: async (options) => { calls.opened += 1; factoryOptions = options; return selected; },
     capabilities: { accountAuth: true, backupDraft: true },
   });
-  const agent = new BackupAgent({ config: f.config, controlClient: genericControlDouble(), pluginRegistry: registry });
+  const agent = new BackupAgent({
+    config: f.config, controlClient: genericControlDouble(), pluginRegistry: registry,
+    directOptionsEnv: { AGENT_PLUGIN_EXTERNAL_DRIVE_DIRECT_OPTIONS_JSON: '{"channel":"task-provider-env"}' },
+  });
   await agent.init();
   const originalProvider = agent.provider;
   const task = {
@@ -841,6 +844,7 @@ test('立即执行为外部任务打开对应 Provider，并保留 local-fs 全�
   assert.equal(stored.result.error?.code, 'TEST_SELECTED_PROVIDER', JSON.stringify(stored.result));
   assert.deepEqual(calls, { opened: 1, account: 1, binding: 1, lock: 1 });
   assert.equal(factoryOptions.credential.account, 'account-a');
+  assert.equal(factoryOptions.channel, 'task-provider-env');
   assert.equal(factoryOptions.spoolDir, path.join(f.config.stateDir, 'spool', 'external-drive'));
   assert.ok(path.isAbsolute(factoryOptions.spoolDir));
   assert.equal(agent.provider, originalProvider);

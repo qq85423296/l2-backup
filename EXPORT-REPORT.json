@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-12T04:43:23.881Z",
+  "generatedAt": "2026-12-12T06:23:28.375Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "7f2f3d61b33e063064ac5f5ef4c808edb92e1d1cb33cc0ee4ec3691d0baf5be6"
+      "sha256": "fd39d2c1f6e677af0bc3bf39e8fc15c1680311a164d5c5e08ff000c609998b22"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "38b7adf4653cc7e7e7b66f7e31a27c231e00c87ac7828d46bbc96c779fabf3e4"
+      "sha256": "0307c6a473a971de445b9e5d3367c1a9bc18c482c56559e3fa79904115d8dd5e"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -477,12 +477,12 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "8cb55f4d66c253c035ed09625873962a987d5cab2725b9cd0f2c3a340b5d1b13"
+      "sha256": "e55d0ca68224fdd3dc2316082d97bf15b52a002e4df260f27b3f61925f0be98c"
     },
     {
       "path": "agent/src/agent.js",
-      "bytes": 164103,
-      "sha256": "a2d17d90e0a68a502140da2cb44ded5ef4cb05e5d0120bcfb599d87e0b8bb7cf"
+      "bytes": 164405,
+      "sha256": "c59d08e494b38d0dce33aec8dfe95f822cc9f8f171b535091beede911c747ba9"
     },
     {
       "path": "agent/src/backup-zip.js",
@@ -501,8 +501,8 @@
     },
     {
       "path": "agent/src/config.js",
-      "bytes": 14941,
-      "sha256": "9d5047f5729198d61ef586301c081bfc38bad3217982513061340084d1378e30"
+      "bytes": 15167,
+      "sha256": "01c3316c798321b4a1694fa53148d1f6eb4c8b8ed6a1087e63caa70a3b8fe210"
     },
     {
       "path": "agent/src/control-client.js",
@@ -631,8 +631,8 @@
     },
     {
       "path": "agent/test/agent.test.js",
-      "bytes": 45045,
-      "sha256": "eb02d561c96b0a62d7ac4756da9457ba74e1ad0d53578872f0adad2122fb04c4"
+      "bytes": 45223,
+      "sha256": "6e3eb8a7093c56cda27b7ebe76c05d28f74259835526e9e070e5182960b15a31"
     },
     {
       "path": "agent/test/backup-zip.test.js",
@@ -752,7 +752,7 @@
     {
       "path": "server/package.json",
       "bytes": 1652,
-      "sha256": "51fc0d743d00b759a57f78bdb6dd2fb93773512c94b8cfe74bcfd329f8abb13d"
+      "sha256": "296d873bcdbdec3bb4dd2a01de94d71ec00c5ea59832f62f5826979f479b4b02"
     },
     {
       "path": "server/src/app.js",
@@ -1283,8 +1283,8 @@
   "publicAdapters": [
     {
       "path": "agent/src/config.js",
-      "originalSha256": "9d5047f5729198d61ef586301c081bfc38bad3217982513061340084d1378e30",
-      "adaptedSha256": "6a55b43f21ca4dcb0821ac420e5e0d0f07aa9e0b5c406c3a9ac85d2964da8184",
+      "originalSha256": "01c3316c798321b4a1694fa53148d1f6eb4c8b8ed6a1087e63caa70a3b8fe210",
+      "adaptedSha256": "567a79e5e36068cb9bc1ec14007b287bf5126accd8a319ad96b36e746e30a423",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {

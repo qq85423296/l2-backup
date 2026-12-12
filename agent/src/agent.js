@@ -17,7 +17,7 @@ import { assertNoSymlinkComponents, assertRelativePath, canonicalSource, canonic
 import { assertDirectoryCapacity } from './capacity.js';
 import { encryptionContext, unwrapDataKey } from './crypto.js';
 import { atomicWriteFile, copyFileVerified, hashFile, pathLstat, sleep, writeJsonAtomic } from './fs-utils.js';
-import { normalizeFilters } from './config.js';
+import { normalizeFilters, readDirectPluginOptions } from './config.js';
 import { providerSupports, supportsProviderCapability } from './provider-capabilities.js';
 import { createResourceMetricsSampler, detectContainerEnvironment, normalizeHeartbeatMetrics } from './metrics.js';
 import { completeManualUpload, prepareManualUpload } from './manual-upload.js';
@@ -483,6 +483,7 @@ export class BackupAgent {
     config, stateStore, controlClient, provider, confirmProviderPlan, watchImpl = fsWatch,
     now = () => Date.now(), pluginRegistry = cloudDrivePluginRegistry, directFetchImpl, directOptions = {},
     pluginSyncImpl = syncAgentPlugins, pluginSyncDir = null,
+    directOptionsEnv = process.env,
   }) {
     this.config = config;
     this.provider = provider || null;
@@ -508,6 +509,7 @@ export class BackupAgent {
     this.latestPluginSync = null;
     this.directFetchImpl = directFetchImpl;
     this.directOptions = directOptions;
+    this.directOptionsEnv = directOptionsEnv;
     // Direct QR state and not-yet-ACKed credentials are process-local only.
     // Neither map is written to StateStore or included in health/log output.
     this.directAuthSessions = new Map();
@@ -532,10 +534,13 @@ export class BackupAgent {
     // Provider 必须同时派生独立的绝对暂存目录，不能让旧插件收到空路径。
     const spoolDir = path.resolve(this.config.plugin?.spoolDir
       || path.join(this.config.stateDir, 'spool', providerId));
+    const directOptions = providerId === this.config.provider
+      ? (this.config.plugin?.directOptions || {})
+      : readDirectPluginOptions(providerId, this.directOptionsEnv);
     return openProvider({
       ...this.config,
       provider: providerId,
-      plugin: { ...(this.config.plugin || {}), id: providerId, authMode: DIRECT_AUTH_MODE, spoolDir },
+      plugin: { ...(this.config.plugin || {}), id: providerId, authMode: DIRECT_AUTH_MODE, spoolDir, directOptions },
       credential,
     }, {
       pluginRegistry: this.pluginRegistry,

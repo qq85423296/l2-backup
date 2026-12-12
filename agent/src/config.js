@@ -206,6 +206,12 @@ function directOptions(value) {
   return parsed;
 }
 
+export function readDirectPluginOptions(provider, env = process.env) {
+  const prefix = pluginEnvPrefix(provider);
+  const configuredDirectOptions = directOptions(env[`${prefix}_DIRECT_OPTIONS_JSON`]);
+  return configuredDirectOptions;
+}
+
 function readConfiguredPlugin(provider, env, stateDir) {
   const prefix = pluginEnvPrefix(provider);
   const authMode = env[`${prefix}_AUTH_MODE`] || 'local-app';
@@ -216,7 +222,7 @@ function readConfiguredPlugin(provider, env, stateDir) {
   const enabled = env[`${prefix}_ENABLED`] === 'true';
   const spoolDir = path.resolve(env.AGENT_SPOOL_DIR || path.join(stateDir, 'spool', provider));
   if (!path.isAbsolute(spoolDir)) throw new AgentError('INVALID_CONFIG', 'AGENT_SPOOL_DIR 必须是绝对路径');
-  const configuredDirectOptions = directOptions(env[`${prefix}_DIRECT_OPTIONS_JSON`]);
+  const configuredDirectOptions = readDirectPluginOptions(provider, env);
   return {
     id: provider,
     enabled,

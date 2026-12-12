@@ -611,9 +611,11 @@ function scanGit() {
     throw new Error('GIT_HISTORY_SHALLOW; fetch the full history (fetch-depth: 0) before scanning');
   }
   const stats = { blobs: 0, trees: 0, commits: 0, tags: 0 };
+  const annotatedTagOids = new Set();
   const refs = git(['for-each-ref', '--format=%(refname)']).toString('utf8').split('\n');
   for (const ref of refs) {
     if (!ref) continue;
+    if (ref.startsWith('refs/tags/')) annotatedTagOids.add(git(['rev-parse', ref]).toString('utf8').trim());
     if (VENDOR_IDENTIFIER_RE.test(ref) || PRIVATE_PROVIDER_PATH_RE.test(ref) || PRIVATE_ARTIFACT_PATH_RE.test(ref)) {
       record('git-ref', ref, 'PRIVATE_PROVIDER_REF');
     }
@@ -628,7 +630,10 @@ function scanGit() {
     const file = row.slice(split + 1);
     if (!file) continue; // commits are listed as "<oid> " with no path
     if (!pathByOid.has(oid)) pathByOid.set(oid, file);
-    scanPath('git-history-path', file);
+    // rev-list also prints an annotated tag object followed by its ref name.
+    // That name is metadata, not a repository top-level file; tag contents are
+    // still scanned below, and every blob/tree path remains fully checked.
+    if (!annotatedTagOids.has(oid)) scanPath('git-history-path', file);
   }
   const commitTreeOids = new Set();
   for (const commitOid of git(['rev-list', '--all']).toString('utf8').split('\n')) {

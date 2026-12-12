@@ -33,13 +33,14 @@ async function processExited() {
   }
 }
 
-// 先等旧控制面退出，再给外部进程管理器 5 秒恢复窗口。已经恢复就不重复启动。
+// 先等旧控制面退出，再给外部进程管理器 20 秒恢复与清理窗口。已经恢复就不重复启动。
 const exitDeadline = Date.now() + 30000
 while (!(await processExited())) {
   if (Date.now() >= exitDeadline) throw new Error('旧控制面进程未在时限内退出')
   await delay(200)
 }
-const externalDeadline = Date.now() + 5000
+// 一体机最长 10 秒 SIGKILL Agent、15 秒退出父进程；必须留出清理窗口，避免新实例撞锁/撞端口。
+const externalDeadline = Date.now() + 20000
 while (Date.now() < externalDeadline) {
   if (await healthy()) process.exit(0)
   await delay(250)

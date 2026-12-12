@@ -4,21 +4,21 @@
   "releases": [
     {
       "app": "l2-backup",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "arch": "node24-x64",
-      "url": "https://gitee.com/zhpjuyun/l2-backup/raw/main/releases/l2-backup-1.0.4-node24-x64.tar.gz.b64",
-      "sha256": "7a7399a4fdda36c841e062f8687bbf39c8ab8a07e05fb0e64c6f61f37455048d",
+      "url": "https://gitee.com/zhpjuyun/l2-backup/raw/main/releases/l2-backup-1.0.5-node24-x64.tar.gz.b64",
+      "sha256": "0534bf4ff75054e19516cf0e59062a94bed2543ac14937b91cda877bcf333e7f",
       "pluginApiVersion": 1,
-      "signature": "328mcpueaGK839F88WAEi14E28G2RINF9ZI+Cq2N2wUhJj7LCkyryw4BIOlWI+pfZxxii/g+W+Ty2DntC0dlCg=="
+      "signature": "XBG4sgMZvsbm0cVWySb8+vkce0jd2aJPjJKI5kplYljBa06+Efq5Gupa57DqSYGOfifIzY+fS25bzoA5BxTOAA=="
     },
     {
       "app": "l2-backup",
-      "version": "1.0.4",
+      "version": "1.0.5",
       "arch": "node26-x64",
-      "url": "https://gitee.com/zhpjuyun/l2-backup/raw/main/releases/l2-backup-1.0.4-node26-x64.tar.gz.b64",
-      "sha256": "00f62603726bc696d14134cb2a0c7c47eb0c73c0289e39aa1e2725f2aeb322d6",
+      "url": "https://gitee.com/zhpjuyun/l2-backup/raw/main/releases/l2-backup-1.0.5-node26-x64.tar.gz.b64",
+      "sha256": "2da16216d4e4cd42f789fb9157faf7efa6807cd5155c603b822c610f9996e2e8",
       "pluginApiVersion": 1,
-      "signature": "YRpJoa0WVI/sKzZJe+v6fWZXAs7Bl+s3gb6MVNEJqREd2eYioMFAYN03UhSZKfYPlq8QQTm55JQkMtz3slZyBg=="
+      "signature": "Lu37RQQ02Ofu/RWjXTPyyuVnZY4c35oXgZvcNWOqZ+PZYMlw/3ygLL2JI1Am+8huSWog62YrPBFSC/sp2DccBQ=="
     }
   ]
 }

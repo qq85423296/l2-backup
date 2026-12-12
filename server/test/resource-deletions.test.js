@@ -7,6 +7,7 @@ import {
   getResourceDeletion,
   requestResourceDeletion,
   resumeNodeDeletions,
+  cancelResourceDeletion,
 } from '../src/services/resource-deletions.js'
 import { snapshotForRunCoordinates } from '../src/services/storage-common.js'
 import { enqueueTaskRetentionCleanup } from '../src/services/backup-delete.js'
@@ -410,6 +411,7 @@ test('task deleteContents=true FAILED or UNKNOWN retains the task', () => {
 
 test('node deletion waits for delivered runs before creating an uninstall command', () => {
   const fixture = seedFixture()
+  server.db.prepare('UPDATE nodes SET last_heartbeat=? WHERE id=?').run(new Date().toISOString(), fixture.nodeId)
   const timestamp = new Date().toISOString()
   server.db.prepare("UPDATE nodes SET agent_token_hash='pending-agent-token' WHERE id=?").run(fixture.nodeId)
   const runId = `running-${randomUUID()}`
@@ -441,4 +443,41 @@ test('account and node deletion still ACK-delete versions retained by a tombston
     assert.equal(parentFor(resourceType, resourceId).status, 'SUCCEEDED')
     assert.ok(server.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(fixture.versions[0].id).deleted_at)
   }
+})
+
+test('offline node with zero current tasks can finish deletion while preserving unknown remote outcome', () => {
+  const fixture = seedFixture()
+  const runId = `offline-running-${randomUUID()}`
+  server.db.prepare(`INSERT INTO backup_runs(
+    id,organization_id,task_id,node_id,occurrence_key,trigger_type,status,stage,config_version,created_at,target_account_id,provider
+  ) VALUES(?,?,?,?,?,'manual','RUNNING','Agent 已受理',0,?,?,'local-fs')`)
+    .run(runId, fixture.organizationId, fixture.taskIds[0], fixture.nodeId, `occurrence-${runId}`, new Date().toISOString(), fixture.accountId)
+  server.db.exec('PRAGMA foreign_keys = OFF')
+  server.db.prepare('DELETE FROM backup_tasks WHERE id=?').run(fixture.taskIds[0])
+  server.db.exec('PRAGMA foreign_keys = ON')
+  assert.equal(server.db.prepare('SELECT COUNT(*) AS count FROM backup_tasks WHERE node_id=?').get(fixture.nodeId).count, 0)
+  const result = requestResourceDeletion(server.db, adminAuth, 'node', fixture.nodeId, `req-${randomUUID()}`, {
+    deleteContents: false, uninstall: false,
+  })
+  assert.equal(result.deletion.statusCode, 'SUCCEEDED')
+  const run = server.db.prepare('SELECT status,stage,message FROM backup_runs WHERE id=?').get(runId)
+  assert.equal(run.status, 'CANCELLED')
+  assert.match(run.stage, /远端结果未知/)
+  assert.match(run.message, /远端执行结果未知/)
+  assert.ok(server.db.prepare('SELECT deleted_at FROM nodes WHERE id=?').get(fixture.nodeId).deleted_at)
+  assert.equal(server.db.prepare("SELECT COUNT(*) AS count FROM commands WHERE type='UNINSTALL' AND node_id=?").get(fixture.nodeId).count, 0)
+})
+
+test('cancelling a pending node deletion permits a fresh choice without touching node data', () => {
+  const fixture = seedFixture()
+  server.db.prepare("UPDATE nodes SET agent_token_hash='pending-uninstall-token' WHERE id=?").run(fixture.nodeId)
+  const pending = requestDeletion('node', fixture.nodeId)
+  const cancelled = cancelResourceDeletion(server.db, adminAuth, pending.deletion.deletionId, `req-${randomUUID()}`)
+  assert.equal(cancelled.deletion.statusCode, 'CANCELLED')
+  assert.equal(cancelled.deletion.status, '已取消')
+  assert.equal(server.db.prepare('SELECT deleted_at FROM nodes WHERE id=?').get(fixture.nodeId).deleted_at, null)
+  const fresh = requestResourceDeletion(server.db, adminAuth, 'node', fixture.nodeId, `req-${randomUUID()}`, {
+    deleteContents: false, uninstall: false,
+  })
+  assert.equal(fresh.deletion.statusCode, 'SUCCEEDED')
 })

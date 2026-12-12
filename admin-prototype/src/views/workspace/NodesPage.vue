@@ -14,7 +14,7 @@ import { ElMessage } from 'element-plus'
 import { isRealMode } from '../../config/runtime'
 import { liveState, refreshWorkspace } from '../../stores/live'
 import { ApiError, apiFetch } from '../../services/api'
-import { deleteNode as deleteNodeApi, getResourceDeletion, storageOperationError } from '../../services/storage'
+import { deleteNode as deleteNodeApi, getResourceDeletion, cancelResourceDeletion as cancelResourceDeletionApi, storageOperationError } from '../../services/storage'
 import {
   buildNodeInstallCommand,
   parseInstallationLogs,
@@ -512,6 +512,24 @@ function recheckDeletion() {
   deleteError.value = ''
   void pollDeletion(current.deletionId, deletionSequence)
 }
+async function cancelPendingDeletion() {
+  const current = deletion.value
+  if (!current || deleting.value) return
+  deleting.value = true
+  deleteError.value = ''
+  try {
+    await cancelResourceDeletionApi(current.deletionId)
+    clearDeletionTimer()
+    deletion.value = null
+    deleteVisible.value = false
+    await refreshWorkspace()
+    ElMessage.success('旧删除请求已取消，可重新选择删除方式')
+  } catch (error) {
+    deleteError.value = errorMessage(error, '取消删除请求失败')
+  } finally {
+    deleting.value = false
+  }
+}
 
 onMounted(() => {
   if (route.query.add === '1') openAdd()
@@ -717,6 +735,7 @@ onBeforeUnmount(() => {
       </template>
       <template #footer>
         <ElButton :disabled="deletionBusy" @click="closeDelete">{{ deletion ? '关闭' : '取消' }}</ElButton>
+        <ElButton v-if="deletion && deletionPending" type="warning" :loading="deleting" @click="cancelPendingDeletion">取消删除请求</ElButton>
         <ElButton v-if="deletion && !deletionBusy" :loading="deleting" @click="recheckDeletion">重新检查删除</ElButton>
         <ElButton v-if="!deletion" type="danger" :icon="Delete" :loading="deleting" @click="confirmDelete">{{ deleteCloudFiles ? '删除节点及云端备份' : '删除节点并保留云端备份' }}</ElButton>
       </template>

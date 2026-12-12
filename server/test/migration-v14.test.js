@@ -86,7 +86,7 @@ test('v14 canonicalizes active names, deterministically repairs duplicates and p
 
   db = openDatabase(dbPath)
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 20)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 21)
     assert.deepEqual(db.prepare('SELECT id,name FROM nodes WHERE organization_id=? AND deleted_at IS NULL ORDER BY id').all('org').map(row => ({ ...row })), [
       { id: 'node-a', name: 'Café' },
       { id: 'node-b', name: 'Café ~ node-b' },
@@ -153,7 +153,7 @@ test('v14 rollback retains the v13 rows and a later retry is idempotent', async 
 
   const migrated = openDatabase(dbPath)
   try {
-    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 20)
+    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 21)
     assert.deepEqual(activeDuplicates(migrated, 'nodes'), [])
     const once = migrated.prepare('SELECT * FROM nodes ORDER BY id').all()
     closeDatabase(migrated)

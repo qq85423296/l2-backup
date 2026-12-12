@@ -434,7 +434,7 @@ CREATE TABLE IF NOT EXISTS resource_delete_requests (
   resource_type TEXT NOT NULL CHECK(resource_type IN ('task','account','node')),
   resource_id TEXT NOT NULL,
   requester_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
-  status TEXT NOT NULL CHECK(status IN ('PENDING','SUCCEEDED','FAILED','UNKNOWN')),
+  status TEXT NOT NULL CHECK(status IN ('PENDING','SUCCEEDED','FAILED','UNKNOWN','CANCELLED')),
   delete_contents INTEGER NOT NULL DEFAULT 1 CHECK(delete_contents IN (0,1)),
   uninstall_agent INTEGER NOT NULL DEFAULT 1 CHECK(uninstall_agent IN (0,1)),
   command_id TEXT,
@@ -1461,6 +1461,52 @@ function migrateOwnershipAndRecoveryV20(db) {
   }
 }
 
+function migrateResourceDeletionCancellationV21(db) {
+  const existing = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='resource_delete_requests'").get()
+  if (!existing || existing.sql.includes("'CANCELLED'")) {
+    db.exec('PRAGMA user_version=21')
+    return
+  }
+  db.exec('PRAGMA foreign_keys=OFF')
+  try {
+    db.exec('BEGIN')
+    db.exec(`CREATE TABLE resource_delete_requests_v21 (
+      id TEXT PRIMARY KEY,
+      organization_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      resource_type TEXT NOT NULL CHECK(resource_type IN ('task','account','node')),
+      resource_id TEXT NOT NULL,
+      requester_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      status TEXT NOT NULL CHECK(status IN ('PENDING','SUCCEEDED','FAILED','UNKNOWN','CANCELLED')),
+      delete_contents INTEGER NOT NULL DEFAULT 1 CHECK(delete_contents IN (0,1)),
+      uninstall_agent INTEGER NOT NULL DEFAULT 1 CHECK(uninstall_agent IN (0,1)),
+      command_id TEXT,
+      steps_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT,
+      error_json TEXT,
+      created_at TEXT NOT NULL,
+      started_at TEXT,
+      finished_at TEXT
+    )`)
+    db.exec(`INSERT INTO resource_delete_requests_v21
+      (id,organization_id,resource_type,resource_id,requester_user_id,status,delete_contents,uninstall_agent,
+       command_id,steps_json,updated_at,error_json,created_at,started_at,finished_at)
+      SELECT id,organization_id,resource_type,resource_id,requester_user_id,status,delete_contents,uninstall_agent,
+       command_id,steps_json,updated_at,error_json,created_at,started_at,finished_at FROM resource_delete_requests`)
+    db.exec('DROP TABLE resource_delete_requests')
+    db.exec('ALTER TABLE resource_delete_requests_v21 RENAME TO resource_delete_requests')
+    db.exec('CREATE INDEX IF NOT EXISTS idx_resource_delete_resource ON resource_delete_requests(resource_type,resource_id,created_at DESC)')
+    const violations = db.prepare('PRAGMA foreign_key_check').all()
+    if (violations.length) throw new Error(`删除请求取消状态 v21 迁移外键检查失败: ${JSON.stringify(violations.slice(0, 5))}`)
+    db.exec('PRAGMA user_version=21')
+    db.exec('COMMIT')
+    db.exec('PRAGMA foreign_keys=ON')
+  } catch (error) {
+    try { db.exec('ROLLBACK') } catch { /* preserve original failure */ }
+    db.exec('PRAGMA foreign_keys=ON')
+    throw error
+  }
+}
+
 export function ensureCoreCompatibilitySchema(db) {
   const addColumn = (table, name, declaration) => {
     if (!db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=?").get(table)) return
@@ -1506,6 +1552,7 @@ export function openDatabase(dbPath) {
   if (version < 18) migrateOfficialDirectAccountsV18(db)
   if (version < 19) migrateUserRolesV19(db)
   if (version < 20) migrateOwnershipAndRecoveryV20(db)
+  if (version < 21) migrateResourceDeletionCancellationV21(db)
   ensureNodeProviderType(db)
   return db
 }

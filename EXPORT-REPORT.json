@@ -4,14 +4,14 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-12T12:45:49.176Z",
+  "generatedAt": "2026-12-12T15:33:03.667Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
   "providersSeparated": {
     "count": 10
   },
-  "publicFileCount": 268,
+  "publicFileCount": 269,
   "privateFileCount": 505,
   "publicSourceManifest": [
     {
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64537,
-      "sha256": "15c81f62b7020c6a706d0984b13470c8769ad9c2407bed73f15592d6ba46e7c9"
+      "sha256": "d3fa157ba956386e10dacac11cc4efcbabb0968d0f73003080d3e3e6ed575083"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1354,
-      "sha256": "f54a46d32ddddd71d5854e43ee577650f134881e00c75dfd2cdc86101e3e84c6"
+      "sha256": "5d3e2ee366e7351e1ea5eb0d5c2ddf1cac7f49476df72dd5bc331d61a5f2d3f0"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -206,8 +206,8 @@
     },
     {
       "path": "admin-prototype/src/services/storage.ts",
-      "bytes": 18714,
-      "sha256": "2f6cbb690dceb9679c5d13a9ba0af23034f7861cce0b154d7ac065878f69e664"
+      "bytes": 18946,
+      "sha256": "215c40097e2cb9736b7044e5df1685db5eaaa6411f3c6b6b74fbc37b97bb0a60"
     },
     {
       "path": "admin-prototype/src/services/updates.ts",
@@ -376,8 +376,8 @@
     },
     {
       "path": "admin-prototype/src/views/workspace/NodesPage.vue",
-      "bytes": 44450,
-      "sha256": "6cd72259504aa821a03c3a873f692df4ac62cac4d358c350675e35b1a46c996e"
+      "bytes": 45211,
+      "sha256": "ab8dbd7750373fedaceb26f4ff0181e9e04e7c8af03dd9ff08b9d287f5c79e3d"
     },
     {
       "path": "admin-prototype/src/views/workspace/OverviewPage.vue",
@@ -482,7 +482,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1023,
-      "sha256": "ecb12160dfd58ac0f0d3bbedc3b7ecfeff85b692fd4b6b6d4feae3762d5fb492"
+      "sha256": "181b44069abc558d1d7bdf073adc72ead9a9ecdde76f159d3e38672fb11c0b89"
     },
     {
       "path": "agent/src/agent.js",
@@ -756,13 +756,13 @@
     },
     {
       "path": "server/package.json",
-      "bytes": 1694,
-      "sha256": "54bcd34d35de7de5ee3078a3df19d14b3ac8bb6bd2c0f66f5d03f13487d1f95a"
+      "bytes": 1721,
+      "sha256": "72e4d516cf042c84742dd850a7f4dde3315798ff7061cc43eec36d6755e70943"
     },
     {
       "path": "server/src/app.js",
-      "bytes": 51529,
-      "sha256": "99f5da4ab3d75e0aaaa20ec6fdd6d7893bd35149b6e2ba9ceb523f5a46efc7e6"
+      "bytes": 51684,
+      "sha256": "78ab2a4088e9b102ad968e6cfab07a6450b39a4e3a63b5719fe5f9bcf5a03db7"
     },
     {
       "path": "server/src/auth.js",
@@ -786,8 +786,8 @@
     },
     {
       "path": "server/src/db.js",
-      "bytes": 74517,
-      "sha256": "d03367043b6ba17edbe41c413704eb6fde057ff80675bc07b572f0dc1633cf25"
+      "bytes": 76999,
+      "sha256": "738898c17cd9a5f2b75e16ba466dea9f3459e9bb5ab27cd58deb79d180173a57"
     },
     {
       "path": "server/src/index.js",
@@ -966,8 +966,8 @@
     },
     {
       "path": "server/src/services/resource-deletions.js",
-      "bytes": 30094,
-      "sha256": "d830e33a7fcef0da88641670cf8dca6e5190aae972c7ce40925f2434d8f13ff9"
+      "bytes": 32878,
+      "sha256": "fe9b72909b676987eb594750fba3a314a8b4f2a2f753c04f34dd6a1aec378a78"
     },
     {
       "path": "server/src/services/resource-names.js",
@@ -1152,12 +1152,17 @@
     {
       "path": "server/test/migration-v14.test.js",
       "bytes": 10447,
-      "sha256": "ce17bea87d0da2e232e970565c4248d304a2ab7bce563a3a7fcf6cf30640d644"
+      "sha256": "7e54c6715c9daeee54278b0ee5f66379bd0ab65bec9d0f793ab70fb5e3acabf1"
     },
     {
       "path": "server/test/migration-v19.test.js",
       "bytes": 7318,
-      "sha256": "45b643558a3e4d29b3c09c9fbea46d717c63c6bc161ccf52001d0b04abcb6161"
+      "sha256": "0154b2f4e9b25f625230c3daa402fcb0fa52edc607b7c31071bca1bbcc785477"
+    },
+    {
+      "path": "server/test/migration-v21.test.js",
+      "bytes": 2543,
+      "sha256": "d35444a1560fba109e42b98dc5a184953e7c0efdfc4adabbe019e816ee2cbd57"
     },
     {
       "path": "server/test/migration-v7.test.js",
@@ -1167,7 +1172,7 @@
     {
       "path": "server/test/migration-v9.test.js",
       "bytes": 6868,
-      "sha256": "a4d029a7c99a907740e7bea2655c5d1f628b75a3460857a765eb72f1d607b353"
+      "sha256": "bc7f01e3976fe092cfaf0743dd58b2bf4f1b9d6075e6d22adcf1259d86c6d595"
     },
     {
       "path": "server/test/multi-provider-node-selection.test.js",
@@ -1221,8 +1226,8 @@
     },
     {
       "path": "server/test/resource-deletions.test.js",
-      "bytes": 27009,
-      "sha256": "4c4ff371957f4415f3a75e4943016f5f16e001741631c432e92cd449e7fe476d"
+      "bytes": 29629,
+      "sha256": "0172e1569bcb8692b9b36986748297857a6052e4aaf3c1b399a206336fe52100"
     },
     {
       "path": "server/test/restart-after-update.test.js",
@@ -1305,8 +1310,8 @@
     },
     {
       "path": "server/src/db.js",
-      "originalSha256": "d03367043b6ba17edbe41c413704eb6fde057ff80675bc07b572f0dc1633cf25",
-      "adaptedSha256": "8b3e754dff31049bc58b1b6d5c040e812b2b128759447643832d3906a1779e4e",
+      "originalSha256": "738898c17cd9a5f2b75e16ba466dea9f3459e9bb5ab27cd58deb79d180173a57",
+      "adaptedSha256": "c2cce8eb5ab810fb71d56b1e4662d70eb111d687c7164807b5d81dc21f8ee068",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1431,8 +1436,8 @@
     },
     {
       "path": "server/src/app.js",
-      "originalSha256": "99f5da4ab3d75e0aaaa20ec6fdd6d7893bd35149b6e2ba9ceb523f5a46efc7e6",
-      "adaptedSha256": "643fb8e559b05091aca361806ef5f77007ef4985b4751295a9fbf0b2b25822d4",
+      "originalSha256": "78ab2a4088e9b102ad968e6cfab07a6450b39a4e3a63b5719fe5f9bcf5a03db7",
+      "adaptedSha256": "810f952df544bac38066e03cb279ea9392f2ce91138c09617b564c46d679810e",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1517,8 +1522,8 @@
   "secretScan": {
     "public": {
       "status": "PASS",
-      "scannedFiles": 268,
-      "totalFiles": 268,
+      "scannedFiles": 269,
+      "totalFiles": 269,
       "findings": [],
       "reviewFindings": [],
       "reviewedTestFixtures": 54,

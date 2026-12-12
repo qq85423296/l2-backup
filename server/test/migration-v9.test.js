@@ -56,7 +56,7 @@ test('v8→v9 回填当前可知的账号信息并保留历史快照限制，重
 
   const db = openDatabase(dbPath)
   t.after(() => { try { closeDatabase(db) } catch { /* already closed for idempotency check */ } })
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 20)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 21)
   for (const table of ['storage_auth_requests', 'storage_download_requests', 'storage_preview_requests', 'backup_delete_requests']) {
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name=?").get(table).count, 1)
   }

@@ -280,6 +280,10 @@ export function deleteBackupTask(taskId: string, deleteContents = false): Promis
   }).then(parseResourceDeletion)
 }
 
+export function cancelResourceDeletion(deletionId: string): Promise<ResourceDeletion> {
+  return apiFetch<unknown>(`/api/v1/resource-deletions/${encodeURIComponent(deletionId)}`, { method: 'DELETE' }).then(parseResourceDeletion)
+}
+
 export function getResourceDeletion(deletionId: string): Promise<ResourceDeletion> {
   return apiFetch<unknown>(`/api/v1/resource-deletions/${encodeURIComponent(deletionId)}`).then(parseResourceDeletion)
 }

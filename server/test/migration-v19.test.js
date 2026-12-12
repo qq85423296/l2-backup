@@ -61,7 +61,7 @@ test('v20 将旧角色/组汇总为唯一 owner，共享或不明归属仅管理
     db = null
 
     db = openDatabase(dbPath)
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 20)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 21)
     assert.deepEqual(db.prepare('SELECT role FROM users ORDER BY id').all().map(row => row.role), ['admin','user','user','user','user'])
     assert.equal(db.prepare("SELECT owner_user_id FROM nodes WHERE id='node-one'").get().owner_user_id, 'operator')
     assert.equal(db.prepare("SELECT owner_user_id FROM storage_accounts WHERE id='account-one'").get().owner_user_id, 'operator')
@@ -81,7 +81,7 @@ test('v20 将旧角色/组汇总为唯一 owner，共享或不明归属仅管理
     closeDatabase(db)
     db = null
     db = openDatabase(dbPath)
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 20)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 21)
     assert.equal(db.prepare("SELECT owner_user_id FROM nodes WHERE id='node-one'").get().owner_user_id, 'operator')
   } finally {
     if (db) closeDatabase(db)

@@ -38,6 +38,7 @@ function parsedJson(value, fallback) {
 
 function deletionStatus(row, node = null) {
   if (row.status === 'SUCCEEDED') return '已完成'
+  if (row.status === 'CANCELLED') return '已取消'
   if (row.status === 'FAILED') return row.resource_type === 'node' && parsedJson(row.steps_json, {}).phase === '卸载' ? '卸载失败' : '删除失败'
   if (row.status === 'UNKNOWN') return '结果未知'
   if (row.resource_type === 'node' && row.uninstall_agent !== 0) {
@@ -253,8 +254,18 @@ function advanceNodeDeletion(db, parent) {
   const timestamp = nowIso()
   const node = db.prepare('SELECT * FROM nodes WHERE id=?').get(parent.resource_id)
   if (!node || node.deleted_at) return false
+  const online = node.last_heartbeat && Date.now() - Date.parse(node.last_heartbeat) < 120000
   const activeRun = db.prepare(`SELECT id FROM backup_runs WHERE node_id=? AND status NOT IN ('SUCCEEDED','FAILED','CANCELLED') LIMIT 1`).get(node.id)
-  if (activeRun) {
+  if (activeRun && !online) {
+    // 离线 Agent 无法回执取消结果。中心可以停止调度并结束删除，但必须明确
+    // 远端执行结果未知，不能把离线进程伪报为已停止或已卸载。
+    db.prepare(`UPDATE backup_runs SET cancel_requested=1,status='CANCELLED',stage='中心已取消，远端结果未知',finished_at=?,message=?
+      WHERE node_id=? AND status NOT IN ('SUCCEEDED','FAILED','CANCELLED')`)
+      .run(timestamp, '节点离线，中心已停止调度并取消运行记录；远端执行结果未知', node.id)
+    db.prepare(`UPDATE commands SET status='CANCELLED',completed_at=?,message='节点离线，中心取消运行记录；远端执行结果未知'
+      WHERE node_id=? AND type='BACKUP_RUN' AND status NOT IN ('CANCELLED','COMPLETED','FAILED')`).run(timestamp, node.id)
+  }
+  if (activeRun && online) {
     db.prepare("UPDATE resource_delete_requests SET steps_json=json_set(steps_json,'$.phase','等待在途任务','$.uninstall','等待在途任务'),updated_at=? WHERE id=?")
       .run(timestamp, parent.id)
     return false
@@ -305,7 +316,6 @@ function advanceNodeDeletion(db, parent) {
     nodeParentFailure(db, parent, command.status, { code: 'UNINSTALL_UNKNOWN', message: command.message || '卸载结果未知，请核查本机回执' }, '卸载')
     return false
   }
-  const online = node.last_heartbeat && Date.now() - Date.parse(node.last_heartbeat) < 120000
   const phase = command.status === 'ACCEPTED' ? '已受理' : online ? '已发送' : '等待节点上线卸载'
   db.prepare("UPDATE resource_delete_requests SET steps_json=json_set(steps_json,'$.phase','卸载','$.uninstall',?),updated_at=? WHERE id=?")
     .run(phase, timestamp, parent.id)
@@ -346,14 +356,15 @@ function requestNodeDeletionWithinTransaction(db, auth, resourceId, requestId, o
     const marks = placeholders(taskIds)
     db.prepare(`UPDATE backup_tasks SET enabled=0,next_run=NULL,planned_next_run=NULL,last_result='删除中',last_tone='warning',updated_at=?
       WHERE id IN (${marks})`).run(timestamp, ...taskIds)
-    db.prepare(`UPDATE backup_runs SET cancel_requested=1,message='节点删除中，已请求停止后续执行' WHERE node_id=?
-      AND status NOT IN ('SUCCEEDED','FAILED','CANCELLED')`).run(resourceId)
-    db.prepare(`UPDATE commands SET status='CANCELLED',completed_at=?,message='节点删除，取消尚未交付的备份' WHERE node_id=? AND type='BACKUP_RUN' AND status='PENDING'`)
-      .run(timestamp, resourceId)
-    db.prepare(`UPDATE backup_runs SET status='CANCELLED',stage='节点删除',finished_at=?,message='节点删除，排队备份已取消'
-      WHERE node_id=? AND status='QUEUED' AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.run_id=backup_runs.id AND c.status NOT IN ('CANCELLED','COMPLETED','FAILED'))`)
-      .run(timestamp, resourceId)
   }
+  // 运行记录可能来自已经移除的旧任务，不能仅按当前关联任务数决定是否取消。
+  db.prepare(`UPDATE backup_runs SET cancel_requested=1,message='节点删除中，已请求停止后续执行' WHERE node_id=?
+    AND status NOT IN ('SUCCEEDED','FAILED','CANCELLED')`).run(resourceId)
+  db.prepare(`UPDATE commands SET status='CANCELLED',completed_at=?,message='节点删除，取消尚未交付的备份' WHERE node_id=? AND type='BACKUP_RUN' AND status='PENDING'`)
+    .run(timestamp, resourceId)
+  db.prepare(`UPDATE backup_runs SET status='CANCELLED',stage='节点删除',finished_at=?,message='节点删除，排队备份已取消'
+    WHERE node_id=? AND status='QUEUED' AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.run_id=backup_runs.id AND c.status NOT IN ('CANCELLED','COMPLETED','FAILED'))`)
+    .run(timestamp, resourceId)
   if (!deleteCloudFiles) finalizeTasks(db, taskIds, timestamp)
   db.prepare("UPDATE nodes SET status='删除中',updated_at=? WHERE id=?").run(timestamp, resourceId)
   let parent = db.prepare('SELECT * FROM resource_delete_requests WHERE id=?').get(deletionId)
@@ -409,6 +420,27 @@ export function retryResourceDeletion(db, auth, deletionId, requestId) {
     advanceNodeDeletion(db, parent)
     audit(db, auth, '重试节点删除', row.resource_id, requestId, '已受理', { deletionId })
     return { deletion: deletionDto(db.prepare('SELECT * FROM resource_delete_requests WHERE id=?').get(row.id)) }
+  })
+}
+
+export function cancelResourceDeletion(db, auth, deletionId, requestId) {
+  return transaction(db, () => {
+    const row = db.prepare('SELECT * FROM resource_delete_requests WHERE id=? AND organization_id=?').get(deletionId, auth.user.organizationId)
+    if (!row) throw new ApiError(404, 'RESOURCE_DELETE_NOT_FOUND', '资源删除请求不存在')
+    if (row.resource_type !== 'node') throw new ApiError(409, 'RESOURCE_CANCEL_UNSUPPORTED', '该资源请重新发起删除')
+    const node = loadScopedResource(db, auth, row.resource_type, row.resource_id)
+    requirePermission(db, auth, 'node.approve', { nodeId: node.id })
+    if (row.status !== 'PENDING') return { deletion: deletionDto(row, node) }
+    const timestamp = nowIso()
+    db.prepare(`UPDATE resource_delete_requests SET status='CANCELLED',error_json=?,steps_json=?,finished_at=?,updated_at=? WHERE id=? AND status='PENDING'`)
+      .run(JSON.stringify({ code: 'DELETION_CANCELLED', message: '用户取消删除请求；节点与远端数据未继续删除' }),
+        JSON.stringify({ phase: '已取消', cloud: '已取消', uninstall: '已取消' }), timestamp, timestamp, row.id)
+    db.prepare(`UPDATE commands SET status='CANCELLED',completed_at=?,message='用户取消节点删除请求；未执行卸载' WHERE id=? AND status='PENDING'`)
+      .run(timestamp, row.command_id || '')
+    db.prepare('UPDATE nodes SET status=?,updated_at=? WHERE id=?')
+      .run(node.last_heartbeat && Date.now() - Date.parse(node.last_heartbeat) < 120000 ? '在线' : '离线', timestamp, node.id)
+    audit(db, auth, '取消节点删除', row.resource_id, requestId, '已取消', { deletionId })
+    return { deletion: deletionDto(db.prepare('SELECT * FROM resource_delete_requests WHERE id=?').get(row.id), node) }
   })
 }
 

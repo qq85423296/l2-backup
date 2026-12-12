@@ -46,7 +46,7 @@ import { requireEnabledAccountProvider } from './services/storage-common.js'
 import { createRunNote, deleteRunNote, listRunNotes, updateRunNote } from './services/run-notes.js'
 import { deleteBackupVersion, getBackupDeletion } from './services/backup-delete.js'
 import { createStoragePreview, getStoragePreview } from './services/storage-preview.js'
-import { getResourceDeletion, normalizeTaskDeletionOptions, requestResourceDeletion, requestResourceDeletionWithinTransaction, retryResourceDeletion } from './services/resource-deletions.js'
+import { getResourceDeletion, normalizeTaskDeletionOptions, requestResourceDeletion, requestResourceDeletionWithinTransaction, retryResourceDeletion, cancelResourceDeletion } from './services/resource-deletions.js'
 import { configureStorageVault } from './services/storage-vault.js'
 import { configureDirectCloudAuth, configurePluginDirectAuth } from './services/direct-storage-auth.js'
 import { browseSourceDirectories } from './services/source-directories.js'
@@ -561,6 +561,7 @@ async function handleUser(req, res, requestId, db, auth, url, pathname) {
   if (match && req.method === 'POST') return success(res, requestId, retryResourceDeletion(db, auth, match[0], requestId), 202)
   match = pathMatch(pathname, /^\/api\/v1\/resource-deletions\/([^/]+)$/)
   if (match && req.method === 'GET') return success(res, requestId, getResourceDeletion(db, auth, match[0]))
+  if (match && req.method === 'DELETE') return success(res, requestId, cancelResourceDeletion(db, auth, match[0], requestId), 200)
   match = pathMatch(pathname, /^\/api\/v1\/backup-deletions\/([^/]+)$/)
   if (match && req.method === 'GET') return success(res, requestId, getBackupDeletion(db, auth, match[0]))
   match = pathMatch(pathname, /^\/api\/v1\/backup-sets\/([^/]+)\/manifest$/)

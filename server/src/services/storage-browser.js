@@ -152,7 +152,7 @@ export async function browseStorageAccount(db, auth, accountId, query = {}) {
   }
   const node = account.provider === 'local-fs'
     ? singleAccountNode(db, auth, account)
-    : selectOnlineNode(db, auth, { permission: 'version.read', accountId: account.id, requiredProvider: account.provider, providerStatus: '可用' })
+    : selectOnlineNode(db, auth, { permission: 'version.read', accountId: account.id })
   requirePermission(db, auth, 'version.read', { nodeId: node.id, accountId: account.id })
   const config = accountConfig(account)
   let authGeneration = accountAuthGeneration(account)

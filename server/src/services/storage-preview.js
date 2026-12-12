@@ -55,7 +55,7 @@ export function createStoragePreview(db, auth, accountId, body, requestId) {
   const pathValue = normalizePreviewPath(body?.path)
   const node = account.provider === 'local-fs'
     ? singleAccountNode(db, auth, account)
-    : selectOnlineNode(db, auth, { permission: 'version.read', accountId: account.id, requiredProvider: account.provider, providerStatus: '可用' })
+    : selectOnlineNode(db, auth, { permission: 'version.read', accountId: account.id })
   requirePermission(db, auth, 'version.read', { nodeId: node.id })
   requirePermission(db, auth, 'version.read', { accountId: account.id })
   const config = accountConfig(account)

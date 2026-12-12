@@ -4,14 +4,14 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-12T06:23:28.375Z",
+  "generatedAt": "2026-12-12T06:53:09.757Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
   "providersSeparated": {
     "count": 10
   },
-  "publicFileCount": 266,
+  "publicFileCount": 268,
   "privateFileCount": 505,
   "publicSourceManifest": [
     {
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "fd39d2c1f6e677af0bc3bf39e8fc15c1680311a164d5c5e08ff000c609998b22"
+      "sha256": "66f69d235f3a2b45426fb97399f031c5a3257c676861cc50b6654593d9c75936"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "0307c6a473a971de445b9e5d3367c1a9bc18c482c56559e3fa79904115d8dd5e"
+      "sha256": "1eff75f3dc1bb4578f8decc4ee7a7ed182a2886dc0000db39bded606059cc8c6"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -81,8 +81,8 @@
     },
     {
       "path": "admin-prototype/src/components/SidebarNav.vue",
-      "bytes": 7929,
-      "sha256": "46b6d4149ea23ea4170b0ef9630aaaffec90f92d3194e223654df2a611456bdd"
+      "bytes": 8316,
+      "sha256": "3f126a3811099a4d89948346673b74d73b46c08bb662110d4ad2d2a12d3d8a30"
     },
     {
       "path": "admin-prototype/src/components/StatusTag.vue",
@@ -103,6 +103,11 @@
       "path": "admin-prototype/src/components/StorageBrowserDrawer.vue",
       "bytes": 27232,
       "sha256": "4baa6edbd008771980f8b1c73b19b72eb8c8bf05c2c44834548a1c32ca5ebfb3"
+    },
+    {
+      "path": "admin-prototype/src/components/SystemUpdateDialog.vue",
+      "bytes": 8026,
+      "sha256": "fb5f1755ce2672bff574395fbc50e0f6a7e123fa287446f1eb235b04df4b3012"
     },
     {
       "path": "admin-prototype/src/components/TableToolbar.vue",
@@ -156,8 +161,8 @@
     },
     {
       "path": "admin-prototype/src/router/index.ts",
-      "bytes": 5024,
-      "sha256": "e26632d000aea6d6164df75e48d050aa2140d48dbbe1a5fb8df1c3b4f3bf69fe"
+      "bytes": 4966,
+      "sha256": "3fd8b0d82741a88b189780491ec5ef255a4dff9669096cfd031eb6c02e0628b6"
     },
     {
       "path": "admin-prototype/src/router/setup.ts",
@@ -477,7 +482,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "e55d0ca68224fdd3dc2316082d97bf15b52a002e4df260f27b3f61925f0be98c"
+      "sha256": "339b3b64c913c268d59d6ac1e12cc084fdf8a9e2179679198fe292027f892ad7"
     },
     {
       "path": "agent/src/agent.js",
@@ -751,8 +756,8 @@
     },
     {
       "path": "server/package.json",
-      "bytes": 1652,
-      "sha256": "296d873bcdbdec3bb4dd2a01de94d71ec00c5ea59832f62f5826979f479b4b02"
+      "bytes": 1695,
+      "sha256": "e8dfaba46c736d3dd6ed94054e1dd7c48c8834e6037dcdf12125f9500d49336c"
     },
     {
       "path": "server/src/app.js",
@@ -1165,6 +1170,11 @@
       "sha256": "a4d029a7c99a907740e7bea2655c5d1f628b75a3460857a765eb72f1d607b353"
     },
     {
+      "path": "server/test/multi-provider-node-selection.test.js",
+      "bytes": 644,
+      "sha256": "a3f4cb0ab665d1a9ced1278f1704718514248baf88471abd65d5597a20a9500c"
+    },
+    {
       "path": "server/test/offline-runs.test.js",
       "bytes": 6041,
       "sha256": "0ce9eb655a94b09f2905ca2685bf0f18358efa7e3a60e16f0743106ace7ffc24"
@@ -1374,7 +1384,7 @@
     {
       "path": "server/src/services/storage-browser.js",
       "originalSha256": "1a2bf1ce1e5f81bbdf0406c1befbab84c471b6925f38482ad18eb339fcaa9b24",
-      "adaptedSha256": "abd332769ae783164d0634eb5aae08c379b6c7f32e9fdad7f3ef023b06f36ae7",
+      "adaptedSha256": "6f87b6328dcb095e57ee42159b8cdee95115790ab0501c1d4ed4a31f4c5ef89a",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1392,7 +1402,7 @@
     {
       "path": "server/src/services/storage-preview.js",
       "originalSha256": "d90b7e44f8ae5e669e476c512ecb5899eb7e94c7531722543a13ed517dc3be3a",
-      "adaptedSha256": "6316a3f826e531dfb9295f90dc1e0cc8986244dbe77635506f429b4426d591d1",
+      "adaptedSha256": "3e9a89162103e85e9eb0a67648a12bb8b88647e1e964cb8271cd42aa27c3f085",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1404,13 +1414,13 @@
     {
       "path": "server/src/services/control.js",
       "originalSha256": "b76413b1f84dd1d18f122e4af7ba02b867365857b09686ddd0d15d55395a61a0",
-      "adaptedSha256": "b1a1ba8148aabd14019f2ed144bd6d0eb2722c9ab2c6a1beb800c0cd38216841",
+      "adaptedSha256": "f5f35885ba7cfbee174ebf1335554598fd557eb5ba61526dec940359a7ebc67a",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
       "path": "server/src/services/backup-delete.js",
       "originalSha256": "f050b88082295a57f9a18383fa3d9b6d74481667374082c0015909889118baaa",
-      "adaptedSha256": "507eb386eab5dfb8d81976a12763f9dd4bbf28c061a6ac244d5b18b00b522055",
+      "adaptedSha256": "d9acf9497421eac52a05c32ff5eb50ec5130768327d5e06dc932079a379a7ba7",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1507,8 +1517,8 @@
   "secretScan": {
     "public": {
       "status": "PASS",
-      "scannedFiles": 266,
-      "totalFiles": 266,
+      "scannedFiles": 268,
+      "totalFiles": 268,
       "findings": [],
       "reviewFindings": [],
       "reviewedTestFixtures": 54,

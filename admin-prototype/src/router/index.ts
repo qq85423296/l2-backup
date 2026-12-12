@@ -33,7 +33,7 @@ const router = createRouter({
     { path: '/admin/storage-accounts', component: () => import('../views/StorageAccountsPage.vue'), meta: { title: '存储账号' } },
     { path: '/admin/audit', component: () => import('../views/AuditPage.vue'), meta: { title: '安全审计' } },
     { path: '/admin/system', component: () => import('../views/SystemPage.vue'), meta: { title: '系统运行' } },
-    { path: '/admin/upgrades', component: () => import('../views/UpgradesPage.vue'), meta: { title: '系统更新' } },
+    { path: '/admin/upgrades', redirect: '/admin/overview' },
     { path: '/admin/tasks', redirect: '/admin/system' },
     { path: '/admin/policies', redirect: '/admin/system' },
     { path: '/admin/cleanup', redirect: '/admin/audit' },

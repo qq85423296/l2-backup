@@ -167,7 +167,7 @@ export function deleteBackupVersion(db, auth, versionId, requestId) {
   if (account.provider !== 'local-fs') assertCloudManualReady(db, account)
   const node = account.provider === 'local-fs'
     ? { id: version.node_id }
-    : selectOnlineNode(db, auth, { permission: 'task.manage', accountId: account.id, requiredProvider: account.provider, providerStatus: '可用' })
+    : selectOnlineNode(db, auth, { permission: 'task.manage', accountId: account.id })
   return transaction(db, () => {
     const current = db.prepare('SELECT * FROM backup_sets WHERE id=?').get(version.id)
     assertDeletable(db, current)

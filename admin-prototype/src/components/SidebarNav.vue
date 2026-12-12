@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
+import SystemUpdateDialog from './SystemUpdateDialog.vue'
 import { isRealMode } from '../config/runtime'
 import { apiFetch } from '../services/api'
 import { Collection, Refresh, TopRight } from '@element-plus/icons-vue'
@@ -11,6 +12,7 @@ import { workspaceState } from '../stores/workspace'
 import { liveState } from '../stores/live'
 import { getVersionInfo, checkUpdates } from '../services/updates'
 import { formatVersion } from '../types/updates'
+import type { UpdateSnapshot } from '../types/updates'
 
 /** 开源仓库地址：Gitee 主入口，同时提供 GitHub 链接。 */
 const GITEE_URL = 'https://gitee.com/zhpjuyun/l2-backup'
@@ -25,7 +27,7 @@ const props = withDefaults(defineProps<{
 }>(), { collapsed: false, mobile: false, area: 'admin' })
 const emit = defineEmits<{ navigate: [] }>()
 const route = useRoute()
-const router = useRouter()
+const updateDialogVisible = ref(false)
 const activeItems = computed(() => props.items ?? menuItems)
 const activeSections = computed(() => props.sections ?? menuSections)
 const isWorkspace = computed(() => props.area === 'workspace')
@@ -79,8 +81,12 @@ async function checkForUpdates({ silent = false } = {}) {
   }
 }
 
-async function openUpdatesPage() {
-  await router.push('/admin/upgrades')
+function openUpdateDialog() {
+  updateDialogVisible.value = true
+}
+function onUpdateSnapshot(snapshot: UpdateSnapshot) {
+  updateAvailable.value = snapshot.updateAvailable
+  updateVersion.value = snapshot.latestVersion || ''
 }
 
 onMounted(async () => {
@@ -138,11 +144,11 @@ onMounted(async () => {
       <div v-if="!collapsed" class="sidebar-version">
         <span>{{ sidebarVersion }}</span>
       </div>
-      <ElButton v-if="!isWorkspace && !collapsed" class="sidebar-update" text :loading="updateChecking" @click="checkForUpdates">
+      <ElButton v-if="!isWorkspace && !collapsed" class="sidebar-update" text :loading="updateChecking" @click="openUpdateDialog">
         <ElIcon :size="13"><Refresh /></ElIcon>
         {{ updateChecking ? '检查中…' : '检查更新' }}
       </ElButton>
-      <ElButton v-if="!isWorkspace && !collapsed && updateAvailable" class="sidebar-update sidebar-update--available" type="primary" size="small" @click="openUpdatesPage">
+      <ElButton v-if="!isWorkspace && !collapsed && updateAvailable" class="sidebar-update sidebar-update--available" type="primary" size="small" @click="openUpdateDialog">
         一键更新{{ updateVersion ? ` · v${updateVersion}` : '' }}
       </ElButton>
       <div v-if="!collapsed && !isRealMode && isWorkspace" class="sidebar-health">
@@ -153,6 +159,7 @@ onMounted(async () => {
         </div>
       </div>
     </div>
+    <SystemUpdateDialog v-model="updateDialogVisible" :current-version="runtimeVersion" @snapshot="onUpdateSnapshot" />
   </div>
 </template>
 

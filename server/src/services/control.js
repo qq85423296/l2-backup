@@ -612,7 +612,7 @@ export function createRestore(db, auth, versionId, body, requestId) {
   assertCurrentAccountMatchesSnapshot(account, coordinates)
   const node = account.provider === 'local-fs'
     ? scopedNode(db, auth, version.node_id)
-    : selectOnlineNode(db, auth, { permission: 'restore.create', accountId: account.id, requiredProvider: account.provider, providerStatus: '可用' })
+    : selectOnlineNode(db, auth, { permission: 'restore.create', accountId: account.id })
   // 控制面只验证协议路径；Agent 必须在自己的 staging root 再次拒绝非空目录、
   // 符号链接逃逸与生产覆盖，中心不能假装能检查远端文件系统。
   const targetPath = validateRelativePath(body.targetPath)

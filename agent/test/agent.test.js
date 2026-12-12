@@ -359,7 +359,8 @@ test('Agent 断网保留终态 Outbox，重启补报且重复命令不重新执�
   const before = await readFile(descriptor, 'utf8');
   const firstState = new StateStore(f.config.stateDir);
   await firstState.init();
-  assert.equal(firstState.snapshot().outbox.length, 2);
+  assert.equal(firstState.snapshot().outbox.filter(event => event.type !== 'PROGRESS').length, 2);
+  assert.equal(firstState.snapshot().outbox.filter(event => event.type === 'PROGRESS').length, 3);
 
   const secondControl = fakeControl(f, {
     command,
@@ -369,7 +370,7 @@ test('Agent 断网保留终态 Outbox，重启补报且重复命令不重新执�
   await second.runOnce();
   assert.equal(secondControl.calls.enrolls, 0);
   assert.equal(secondControl.calls.eventBatches.length, 1, '启动后先补报旧 Outbox');
-  assert.deepEqual(secondControl.calls.eventBatches[0].events.map((event) => event.type), ['STARTED', 'SUCCEEDED']);
+  assert.deepEqual(secondControl.calls.eventBatches[0].events.filter(event => event.type !== 'PROGRESS').map(event => event.type), ['STARTED', 'SUCCEEDED']);
   const successMetadata = secondControl.calls.eventBatches[0].events.find((event) => event.type === 'SUCCEEDED').payload;
   assert.equal(typeof successMetadata.summary, 'string');
   assert.ok(successMetadata.summary.length > 0);
@@ -926,4 +927,26 @@ test('长任务阻塞主循环时独立保活仍持续心跳且不并发重复�
   agent.stop();
   releaseLongTask();
   await running;
+});
+
+test('进度事件写入后立即发往控制面且保留中文阶段', async (t) => {
+  const f = await agentFixture(t);
+  const sent = [];
+  const controlClient = {
+    async sendEvents(nodeId, batchId, events) {
+      sent.push(...events);
+      return { results: events.map(event => ({ runId: event.runId, sequence: event.sequence, status: 'ACCEPTED' })) };
+    },
+  };
+  const agent = new BackupAgent({ config: f.config, controlClient });
+  await agent.init();
+  await agent.reportRunProgress('run-progress-1', '正在上传备份数据', '正在上传备份对象并等待云端回执', {
+    fileCount: 3, sizeBytes: 128,
+  });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, 'PROGRESS');
+  assert.equal(sent[0].payload.stage, '正在上传备份数据');
+  assert.equal(sent[0].payload.fileCount, 3);
+  assert.equal(sent[0].payload.sizeBytes, 128);
+  assert.equal(agent.state.snapshot().outbox.length, 0);
 });

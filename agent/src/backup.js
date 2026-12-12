@@ -188,6 +188,7 @@ export function emptyFilterStats() {
   return {
     discoveredFileCount: 0,
     includedFileCount: 0,
+    includedBytes: 0,
     excludedIncludeCount: 0,
     excludedExcludeCount: 0,
     excludedDirectoryCount: 0,
@@ -280,6 +281,7 @@ export async function scanSourceInventory(sourcePaths, sourceRoots, excludedRoot
           }
         }
         stats.includedFileCount += 1;
+        stats.includedBytes += stat.size;
         totalBytes += stat.size;
         if (Number.isSafeInteger(limits.maxFiles) && stats.includedFileCount > limits.maxFiles) {
           throw new AgentError('SCAN_BUDGET_EXCEEDED', `扫描文件数超过上限 ${limits.maxFiles}`);
@@ -693,16 +695,18 @@ async function cloudReadbackError(provider, runId, error) {
   });
 }
 
-async function finishCloudBackup({ provider, masterKey, draft, confirmPlan, afterCommit, replanExpired = false, operationContext = null }) {
+async function finishCloudBackup({ provider, masterKey, draft, confirmPlan, afterCommit, onProgress, replanExpired = false, operationContext = null }) {
   const descriptor = draft.descriptor;
   const runId = descriptor.runId;
   // This method resumes the same persisted draft and wrapped DEK. It never
   // re-seals source files and never creates a replacement write plan while an
   // earlier operation is pending/running/unknown.
+  if (onProgress) await onProgress('正在上传备份数据', '正在上传备份对象并等待云端回执');
   await provider.publishBackupObjects({ runId, confirmPlan, replanExpired, operationContext });
 
   // No descriptor may appear before every object and the encrypted manifest
   // have passed a complete remote read/decrypt/gunzip/hash verification.
+  if (onProgress) await onProgress('正在校验备份数据', '正在回读并校验备份对象与清单');
   try {
     await verifyDescriptor(provider, masterKey, descriptor, runId, operationContext);
   } catch (error) {
@@ -856,6 +860,10 @@ export async function verifyVersion(options) {
   }
 }
 
+async function reportBackupProgress(options, stage, message, details = {}) {
+  if (typeof options.onProgress === 'function') await options.onProgress(stage, message, details);
+}
+
 async function directBackupUnlocked(options) {
   const {
     runId,
@@ -954,6 +962,7 @@ async function directBackupUnlocked(options) {
         draft,
         confirmPlan: options.confirmPlan,
         afterCommit: options.afterBackupCommit,
+        onProgress: options.onProgress,
         replanExpired: options.replanExpired === true,
         operationContext,
       });
@@ -969,12 +978,16 @@ async function directBackupUnlocked(options) {
     const canonical = await realpath(absolute).catch(() => absolute);
     normalizedExclusions.push(canonical);
   }
+  await reportBackupProgress(options, '正在扫描源文件', '正在扫描源目录并核对文件大小');
   const inventory = await scanSourceInventory(sourcePaths, roots, normalizedExclusions, {
     maxFiles: options.maxFiles,
     maxBytes: options.maxBytes,
     filters,
     stableWindowMs,
     now: options.now,
+  });
+  await reportBackupProgress(options, '源文件扫描完成', `共 ${inventory.stats.includedFileCount} 个文件，${inventory.stats.includedBytes} 字节`, {
+    fileCount: inventory.stats.includedFileCount, sizeBytes: inventory.stats.includedBytes,
   });
   const candidateFileCount = inventory.stats.discoveredFileCount
     - inventory.stats.excludedIncludeCount - inventory.stats.excludedExcludeCount;
@@ -986,6 +999,7 @@ async function directBackupUnlocked(options) {
   const createdAt = new Date().toISOString();
   const baseContext = { nodeId, taskId, runId, versionId: runId };
   if (!encrypted) {
+    await reportBackupProgress(options, '正在创建 ZIP 压缩包', '正在打包源文件并计算摘要');
     return backupPlaintextInventory({
       provider,
       masterKey,
@@ -1003,6 +1017,7 @@ async function directBackupUnlocked(options) {
       options,
     });
   }
+  await reportBackupProgress(options, '正在加密并暂存备份数据', '正在加密文件并准备上传对象');
   const dek = randomBytes(32);
   try {
     const entries = [];
@@ -1076,6 +1091,7 @@ async function directBackupUnlocked(options) {
         draft,
         confirmPlan: options.confirmPlan,
         afterCommit: options.afterBackupCommit,
+        onProgress: options.onProgress,
         replanExpired: options.replanExpired === true,
         operationContext,
       });

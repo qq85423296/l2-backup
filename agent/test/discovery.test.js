@@ -156,7 +156,8 @@ test('在线登记连接失败时在有效租约内离线执行并保留补报�
   assert.equal(result.mode, 'offline');
   assert.equal(f.agent.controlOnline, false);
   assert.equal(f.state.getCommand(result.commandId).state, 'SUCCEEDED');
-  assert.deepEqual(f.state.snapshot().outbox.map((event) => event.type), ['STARTED', 'SUCCEEDED']);
+  assert.deepEqual(f.state.snapshot().outbox.filter(event => event.type !== 'PROGRESS').map(event => event.type), ['STARTED', 'SUCCEEDED']);
+  assert.equal(f.state.snapshot().outbox.filter(event => event.type === 'PROGRESS').length, 3);
 });
 
 test('租约失效或中心拒绝坐标时不创建自动备份', async (t) => {

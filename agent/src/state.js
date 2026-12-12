@@ -365,6 +365,13 @@ export class StateStore {
     });
   }
 
+  async recordRunEvent(runId, type, payload = {}) {
+    if (typeof runId !== 'string' || !runId || runId.length > 128 || type !== 'PROGRESS') {
+      throw new AgentError('INVALID_COMMAND', '进度事件 runId 或类型无效');
+    }
+    return this.mutate((state) => eventWithSequence(state, runId, type, payload));
+  }
+
   async beginCommand(id, runId, eventPayload = {}) {
     return this.mutate((state) => {
       const command = state.commands[id];

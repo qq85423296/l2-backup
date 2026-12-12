@@ -1016,6 +1016,15 @@ export class BackupAgent {
     return tasks.find((task) => taskIdOf(task) === payload.taskId) || null;
   }
 
+  async reportRunProgress(runId, stage, message, details = {}) {
+    try {
+      await this.state.recordRunEvent(runId, 'PROGRESS', { stage, message, ...details });
+      await this.flushOutbox();
+    } catch {
+      // 进度上报失败保留在 outbox，不阻断实际文件处理或上传。
+    }
+  }
+
   async executeBackup(command, { confirmPlan, replanExpired = false } = {}) {
     const payload = command.payload;
     const task = this.findTask(payload);
@@ -1117,6 +1126,7 @@ export class BackupAgent {
         repositoryRoot: usesCloudBackup ? this.config.repositoryRoot : localRepositoryRoot(this.config, payload, task),
         provider: usesCloudBackup ? provider : undefined,
         confirmPlan: confirmPlan || this.confirmProviderPlan,
+        onProgress: (stage, message, details) => this.reportRunProgress(runId, stage, message, details),
         replanExpired,
         encrypted,
         masterKey: this.config.masterKey,

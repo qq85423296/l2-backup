@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-12T15:33:03.667Z",
+  "generatedAt": "2026-12-12T16:25:38.183Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64537,
-      "sha256": "d3fa157ba956386e10dacac11cc4efcbabb0968d0f73003080d3e3e6ed575083"
+      "sha256": "eba16960803fbf64917b45c68571dc1fe9b56a4e899206ebb348b05052f30bc2"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1354,
-      "sha256": "5d3e2ee366e7351e1ea5eb0d5c2ddf1cac7f49476df72dd5bc331d61a5f2d3f0"
+      "sha256": "f7189fbdbbf1b119e42eed414587c6e156a471390660910e2eded0fa1c40d6d5"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -482,12 +482,12 @@
     {
       "path": "agent/package.json",
       "bytes": 1023,
-      "sha256": "181b44069abc558d1d7bdf073adc72ead9a9ecdde76f159d3e38672fb11c0b89"
+      "sha256": "22623cbd6e15caaa3a3df0583676215c334ed82fe7a9261106fd61cd6215bf04"
     },
     {
       "path": "agent/src/agent.js",
-      "bytes": 166082,
-      "sha256": "8e3c67b9d090da06aeb957151d0555f415c63a2a9372ca7f70f497290094392f"
+      "bytes": 166495,
+      "sha256": "7f433bdb8e6b518db0b525fee29a81f533ed7049416882da3cc1034c12804da1"
     },
     {
       "path": "agent/src/backup-zip.js",
@@ -496,8 +496,8 @@
     },
     {
       "path": "agent/src/backup.js",
-      "bytes": 63375,
-      "sha256": "dca3079a5538aebfb757f728fdcc5fa14df16efeb7550c85aa1b85ee04bca9ce"
+      "bytes": 64532,
+      "sha256": "037a4d897916e54809793f3479d86abb49e4ebe3b36fdc15e255fb83f7b1ae6f"
     },
     {
       "path": "agent/src/capacity.js",
@@ -631,13 +631,13 @@
     },
     {
       "path": "agent/src/state.js",
-      "bytes": 20893,
-      "sha256": "218a0d2462c320effacb44cc290742db75f1dfc9f6eb9934a3bf17b99de33633"
+      "bytes": 21216,
+      "sha256": "dc8578b474f13cd3b6fb9600f707eadafcd80305484b3f14f71bb402ccaa5c16"
     },
     {
       "path": "agent/test/agent.test.js",
-      "bytes": 46749,
-      "sha256": "841e2eacee78cbf5851129893107fa66ce56f1bfc71230b0cbc149ae42ce63e3"
+      "bytes": 47864,
+      "sha256": "88b3231952e35811d3626bf9dcfe73397b4ea3fb7c59c09d21bfe95b443ff5d5"
     },
     {
       "path": "agent/test/backup-zip.test.js",
@@ -661,8 +661,8 @@
     },
     {
       "path": "agent/test/discovery.test.js",
-      "bytes": 14885,
-      "sha256": "b7bc670b6eb7e82e280c057f24375da51a9fcc23007c306f4e6c64df57d8688d"
+      "bytes": 15022,
+      "sha256": "44b64f25ff04dcdbad17aa1324238413b119d2a06dfd8c4ec1c90813e37ec3fe"
     },
     {
       "path": "agent/test/enrollment-token-file.test.js",
@@ -757,7 +757,7 @@
     {
       "path": "server/package.json",
       "bytes": 1721,
-      "sha256": "72e4d516cf042c84742dd850a7f4dde3315798ff7061cc43eec36d6755e70943"
+      "sha256": "26a7899c2af6a7e45a633f8b81d7d5c20e3a06b0c9fb8ff75765f633dd84ecda"
     },
     {
       "path": "server/src/app.js",

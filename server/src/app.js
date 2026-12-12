@@ -144,8 +144,8 @@ export async function createControlPlane(config, { initialize = true, updateAdap
         return success(res, requestId, await setup.complete(await readJson(req)))
       }
       if (pathname === '/api/agent-installer/install.sh') return serveInstallScript(req, res)
-      if (pathname === '/api/agent-installer/agent.tar.gz') return await serveInstallerArtifact(req, res, db, config.installerArtifactDir, 'archive')
-      if (pathname === '/api/agent-installer/agent.tar.gz.sha256') return await serveInstallerArtifact(req, res, db, config.installerArtifactDir, 'checksum')
+      if (pathname === '/api/agent-installer/agent.tar.gz') return await serveInstallerArtifact(req, res, db, config, 'archive')
+      if (pathname === '/api/agent-installer/agent.tar.gz.sha256') return await serveInstallerArtifact(req, res, db, config, 'checksum')
       if (pathname === '/api/agent-installer/plugin-trusted-public-keys.json') return serveInstallerTrustedKeys(req, res, db, config)
       if (pathname === '/api/agent-installer/log') {
         if (req.method !== 'POST') throw new ApiError(405, 'METHOD_NOT_ALLOWED', '安装日志接口仅支持 POST')

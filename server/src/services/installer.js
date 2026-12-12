@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
+import { execFile } from 'node:child_process'
 import { ApiError } from '../lib/errors.js'
 import { sha256 } from '../lib/crypto.js'
 import { nowIso, transaction } from '../db.js'
@@ -614,9 +615,36 @@ export function serveInstallerTrustedKeys(req, res, db, config) {
   res.end(req.method === 'HEAD' ? undefined : payload)
 }
 
-export async function serveInstallerArtifact(req, res, db, artifactDir, artifact) {
+const installerBuilds = new Map()
+
+async function ensureCurrentInstallerArtifact(config) {
+  const coreRoot = config.updateCoreRoot
+  const artifactDir = config.installerArtifactDir
+  if (!coreRoot || !artifactDir) throw new ApiError(503, 'INSTALLER_ARTIFACT_BUILD_FAILED', '当前 Agent 安装包生成路径未配置')
+  const key = `${coreRoot}\0${artifactDir}`
+  let building = installerBuilds.get(key)
+  if (!building) {
+    const builder = path.join(coreRoot, 'scripts', 'build-agent-installer.mjs')
+    building = new Promise((resolve, reject) => {
+      execFile(process.execPath, [builder, '--output', artifactDir], {
+        cwd: coreRoot, timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true,
+      }, error => error ? reject(error) : resolve())
+    })
+    installerBuilds.set(key, building)
+  }
+  try {
+    await building
+  } catch {
+    installerBuilds.delete(key)
+    throw new ApiError(503, 'INSTALLER_ARTIFACT_BUILD_FAILED', '当前 Agent 安装包生成失败，请检查程序目录写权限和 tar 命令')
+  }
+  return artifactDir
+}
+
+export async function serveInstallerArtifact(req, res, db, config, artifact) {
   if (!['GET', 'HEAD'].includes(req.method)) throw new ApiError(405, 'METHOD_NOT_ALLOWED', '安装制品仅支持 GET')
   validEnrollment(db, req.headers['x-agent-node-id'], req.headers['x-agent-enrollment-token'])
+  const artifactDir = await ensureCurrentInstallerArtifact(config)
   const names = { archive: 'agent.tar.gz', checksum: 'agent.tar.gz.sha256' }
   const name = names[artifact]
   if (!name || !artifactDir) throw new ApiError(404, 'INSTALLER_ARTIFACT_NOT_FOUND', '安装制品不存在')

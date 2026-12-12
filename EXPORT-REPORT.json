@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-11T16:13:54.310Z",
+  "generatedAt": "2026-12-12T04:43:23.881Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "e7dd6501ddeb0a092782358ed673914426b8e9eeaffe591b6d1395ecd41e3dbe"
+      "sha256": "7f2f3d61b33e063064ac5f5ef4c808edb92e1d1cb33cc0ee4ec3691d0baf5be6"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "41b9b7527962d3b2983d17a846a984363e90f89a589fb8186dac0ff4baf83b27"
+      "sha256": "38b7adf4653cc7e7e7b66f7e31a27c231e00c87ac7828d46bbc96c779fabf3e4"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -477,7 +477,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "ee1f081aae2d28bb52844cf755c95b724a8fb4cec83b4dbd1e6e94218eaa11d9"
+      "sha256": "8cb55f4d66c253c035ed09625873962a987d5cab2725b9cd0f2c3a340b5d1b13"
     },
     {
       "path": "agent/src/agent.js",
@@ -731,8 +731,8 @@
     },
     {
       "path": "scripts/build-agent-installer.mjs",
-      "bytes": 2424,
-      "sha256": "355d744d67bb1fe9bf9c50066a44f7dcad1e8966ec3d9966bc07a8262609f695"
+      "bytes": 3387,
+      "sha256": "07a1fe391c028ce339f7122a57f31e0c5cdfaaf1d4c8afad4a1ef9e1c39b3314"
     },
     {
       "path": "scripts/build-core-update.mjs",
@@ -752,12 +752,12 @@
     {
       "path": "server/package.json",
       "bytes": 1652,
-      "sha256": "9c92afe19eb79ccdd240101ea987dfbf4c4cfd4801857f7d269e337d07e74e87"
+      "sha256": "51fc0d743d00b759a57f78bdb6dd2fb93773512c94b8cfe74bcfd329f8abb13d"
     },
     {
       "path": "server/src/app.js",
-      "bytes": 51571,
-      "sha256": "78b957fc490d30a1cbc8540256c081373e71071824ad54b7a9e31cb019cbb4ee"
+      "bytes": 51529,
+      "sha256": "99f5da4ab3d75e0aaaa20ec6fdd6d7893bd35149b6e2ba9ceb523f5a46efc7e6"
     },
     {
       "path": "server/src/auth.js",
@@ -901,8 +901,8 @@
     },
     {
       "path": "server/src/services/installer.js",
-      "bytes": 31055,
-      "sha256": "38c77fb88a328463d833a51764886b05972de2215bf266933c0a7895b1193032"
+      "bytes": 32222,
+      "sha256": "4890678f367ce9309fb1ca78fb178e2b73457538fe00b242617c5bd0e38e084c"
     },
     {
       "path": "server/src/services/notification-adapter.js",
@@ -1141,8 +1141,8 @@
     },
     {
       "path": "server/test/installer.test.js",
-      "bytes": 19403,
-      "sha256": "e58ff5fd4e859573be6a8bb070869c75ba2d1e16d80c10ff2045ac8e395b10a0"
+      "bytes": 20233,
+      "sha256": "a6edf5ccba16ae17aadbef0aa48f741bc630060cc4be888917fcd9ea61a6e3da"
     },
     {
       "path": "server/test/migration-v14.test.js",
@@ -1421,14 +1421,14 @@
     },
     {
       "path": "server/src/app.js",
-      "originalSha256": "78b957fc490d30a1cbc8540256c081373e71071824ad54b7a9e31cb019cbb4ee",
-      "adaptedSha256": "76b91a3caab7bccf2350507f2457d18d395a4dde8e47cb8ceffc5d45745aae7e",
+      "originalSha256": "99f5da4ab3d75e0aaaa20ec6fdd6d7893bd35149b6e2ba9ceb523f5a46efc7e6",
+      "adaptedSha256": "643fb8e559b05091aca361806ef5f77007ef4985b4751295a9fbf0b2b25822d4",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
       "path": "server/src/services/installer.js",
-      "originalSha256": "38c77fb88a328463d833a51764886b05972de2215bf266933c0a7895b1193032",
-      "adaptedSha256": "98a621d5e8ef9788795680faf0191b0d15ef2ed5ef1a72a72f93ce41327165df",
+      "originalSha256": "4890678f367ce9309fb1ca78fb178e2b73457538fe00b242617c5bd0e38e084c",
+      "adaptedSha256": "993606fcf0013739bd7ac269eb3dd89bc3abf26cd8ded6875e85e73399dbc1bf",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {

@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { browseExternalStorageDirect } from './direct-storage-browser.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ApiError } from '../lib/errors.js'
 import { nowIso, transaction } from '../db.js'
@@ -139,7 +140,7 @@ function pendingResult(record, provider) {
   }
 }
 
-export async function browseStorageAccount(db, auth, accountId, query = {}) {
+export async function browseStorageAccount(db, auth, accountId, query = {}, serverConfig = null) {
   const account = scopedActiveAccount(db, auth, accountId)
   requireEnabledAccountProvider(db, account)
   const pathValue = normalizeBrowsePath(query.path)
@@ -150,13 +151,15 @@ export async function browseStorageAccount(db, auth, accountId, query = {}) {
     requirePermission(db, auth, 'version.read', { nodeId: record.node_id, accountId: account.id })
     return pendingResult(record, account.provider)
   }
-  const node = account.provider === 'local-fs'
-    ? singleAccountNode(db, auth, account)
-    : selectOnlineNode(db, auth, { permission: 'version.read', accountId: account.id })
-  requirePermission(db, auth, 'version.read', { nodeId: node.id, accountId: account.id })
   const config = accountConfig(account)
   let authGeneration = accountAuthGeneration(account)
   if (account.provider !== 'local-fs') ({ generation: authGeneration } = assertCloudManualReady(db, account))
+  else if (account.provider !== 'local-fs') ({ generation: authGeneration } = assertCloudManualReady(db, account))
+  if (account.provider !== 'local-fs') {
+    return browseExternalStorageDirect(db, serverConfig, account, { ...query, path: pathValue }, authGeneration)
+  }
+  const node = singleAccountNode(db, auth, account)
+  requirePermission(db, auth, 'version.read', { nodeId: node.id, accountId: account.id })
   const id = randomUUID()
   const commandId = randomUUID()
   const timestamp = nowIso()

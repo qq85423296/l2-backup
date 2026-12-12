@@ -340,7 +340,7 @@ export async function createControlPlane(config, { initialize = true, updateAdap
           match = pathMatch(pathname, /^\/api\/admin\/v1\/upgrades\/([^/]+)\/(publish|rollback)$/)
           if (match && req.method === 'POST') throw new ApiError(501, 'CAPABILITY_UNAVAILABLE', '远程升级、灰度发布和回滚均未实现')
         }
-        return await handleUser(req, res, requestId, db, auth, url, pathname)
+        return await handleUser(req, res, requestId, db, auth, url, pathname, config)
       }
       if (pathname === '/installers' || pathname.startsWith('/installers/')) throw new ApiError(404, 'NOT_FOUND', '资源不存在')
       if (await serveStatic(req, res, config.publicDir, req.url, config.frameAncestors)) return
@@ -361,7 +361,7 @@ export async function createControlPlane(config, { initialize = true, updateAdap
   }
 }
 
-async function handleUser(req, res, requestId, db, auth, url, pathname) {
+async function handleUser(req, res, requestId, db, auth, url, pathname, config) {
   let match
   if (pathname === '/api/v1/nodes' && req.method === 'GET') {
     const workspace = buildWorkspace(db, auth)
@@ -433,7 +433,7 @@ async function handleUser(req, res, requestId, db, auth, url, pathname) {
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/downloads\/([^/]+)$/)
   if (match && req.method === 'GET') return success(res, requestId, getStorageDownload(db, auth, match[0], match[1]))
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/browse$/)
-  if (match && req.method === 'GET') return success(res, requestId, await browseStorageAccount(db, auth, match[0], { ...Object.fromEntries(url.searchParams), requestId }))
+  if (match && req.method === 'GET') return success(res, requestId, await browseStorageAccount(db, auth, match[0], { ...Object.fromEntries(url.searchParams), requestId }, config))
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/(test|reauth)$/)
   if (match && req.method === 'POST') {
     if (match[1] === 'test') return success(res, requestId, userTestAccount(db, auth, match[0]))

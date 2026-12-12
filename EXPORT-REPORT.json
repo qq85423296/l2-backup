@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-12T06:53:09.757Z",
+  "generatedAt": "2026-12-12T10:07:20.895Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -21,13 +21,13 @@
     },
     {
       "path": "admin-prototype/package-lock.json",
-      "bytes": 64539,
-      "sha256": "66f69d235f3a2b45426fb97399f031c5a3257c676861cc50b6654593d9c75936"
+      "bytes": 64537,
+      "sha256": "cd5871f65ab60e131ae47b2095aaf3c1aea3595ae87fbaa11c4c6e558706da9e"
     },
     {
       "path": "admin-prototype/package.json",
-      "bytes": 1355,
-      "sha256": "1eff75f3dc1bb4578f8decc4ee7a7ed182a2886dc0000db39bded606059cc8c6"
+      "bytes": 1354,
+      "sha256": "e483c1b3988477f61ab89cc334649e3de847a96dc18ec6f1b46f379a24c18b73"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -481,13 +481,13 @@
     },
     {
       "path": "agent/package.json",
-      "bytes": 1024,
-      "sha256": "339b3b64c913c268d59d6ac1e12cc084fdf8a9e2179679198fe292027f892ad7"
+      "bytes": 1023,
+      "sha256": "4fe6c4d70c241f1fec4c9ae5dd810e594e45ed5c7860b75b76fd8b93a61361fc"
     },
     {
       "path": "agent/src/agent.js",
-      "bytes": 164405,
-      "sha256": "c59d08e494b38d0dce33aec8dfe95f822cc9f8f171b535091beede911c747ba9"
+      "bytes": 166082,
+      "sha256": "8e3c67b9d090da06aeb957151d0555f415c63a2a9372ca7f70f497290094392f"
     },
     {
       "path": "agent/src/backup-zip.js",
@@ -636,8 +636,8 @@
     },
     {
       "path": "agent/test/agent.test.js",
-      "bytes": 45223,
-      "sha256": "6e3eb8a7093c56cda27b7ebe76c05d28f74259835526e9e070e5182960b15a31"
+      "bytes": 46749,
+      "sha256": "841e2eacee78cbf5851129893107fa66ce56f1bfc71230b0cbc149ae42ce63e3"
     },
     {
       "path": "agent/test/backup-zip.test.js",
@@ -756,8 +756,8 @@
     },
     {
       "path": "server/package.json",
-      "bytes": 1695,
-      "sha256": "e8dfaba46c736d3dd6ed94054e1dd7c48c8834e6037dcdf12125f9500d49336c"
+      "bytes": 1694,
+      "sha256": "06ada83a1b573c85207d0bb939c83a1b54f5e2e73dd5ae055df1d391cc391596"
     },
     {
       "path": "server/src/app.js",
@@ -906,8 +906,8 @@
     },
     {
       "path": "server/src/services/installer.js",
-      "bytes": 32222,
-      "sha256": "4890678f367ce9309fb1ca78fb178e2b73457538fe00b242617c5bd0e38e084c"
+      "bytes": 32242,
+      "sha256": "2032087ae83d8fd9da6a4fc93b140906a06a9832b1a3c9ff03481fef680e3899"
     },
     {
       "path": "server/src/services/notification-adapter.js",
@@ -1146,8 +1146,8 @@
     },
     {
       "path": "server/test/installer.test.js",
-      "bytes": 20233,
-      "sha256": "a6edf5ccba16ae17aadbef0aa48f741bc630060cc4be888917fcd9ea61a6e3da"
+      "bytes": 20282,
+      "sha256": "bf047de0d348fe3c843bb824276ca097babc502059cd06c71280ba68a849ee53"
     },
     {
       "path": "server/test/migration-v14.test.js",
@@ -1437,8 +1437,8 @@
     },
     {
       "path": "server/src/services/installer.js",
-      "originalSha256": "4890678f367ce9309fb1ca78fb178e2b73457538fe00b242617c5bd0e38e084c",
-      "adaptedSha256": "993606fcf0013739bd7ac269eb3dd89bc3abf26cd8ded6875e85e73399dbc1bf",
+      "originalSha256": "2032087ae83d8fd9da6a4fc93b140906a06a9832b1a3c9ff03481fef680e3899",
+      "adaptedSha256": "3e4fcb8950da8faaae847055701bb5b62989383114362e78d7273f57df964691",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {

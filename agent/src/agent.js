@@ -515,6 +515,9 @@ export class BackupAgent {
     this.directAuthSessions = new Map();
     this.directCredentialUpdates = new Map();
     this.controlOnline = false;
+    this.heartbeatInFlight = null;
+    this.keepAliveTimer = null;
+    this.keepAlivePromise = null;
     this.discoveryWatchers = new Map();
     this.discoveryChain = Promise.resolve();
     this.stoppingDiscovery = false;
@@ -771,6 +774,16 @@ export class BackupAgent {
   }
 
   async heartbeat() {
+    // 主循环与长任务保活定时器共享同一个在途请求，避免重复上报和重复采样。
+    if (this.heartbeatInFlight) return this.heartbeatInFlight;
+    const pending = this.performHeartbeat();
+    this.heartbeatInFlight = pending;
+    try { return await pending; } finally {
+      if (this.heartbeatInFlight === pending) this.heartbeatInFlight = null;
+    }
+  }
+
+  async performHeartbeat() {
     const state = this.state.snapshot();
     // Report the configured Provider even before credentials are loaded. The
     // control plane uses these coordinates to select an Agent for CLOUD_AUTH;
@@ -3273,12 +3286,41 @@ export class BackupAgent {
     }
   }
 
+  startKeepAlive() {
+    if (this.keepAliveTimer) return;
+    const configured = Number(this.config.pollIntervalMs) || 5000;
+    const interval = Math.max(100, Math.min(configured, 15000));
+    const beat = () => {
+      if (!this.running || this.keepAlivePromise || !this.state.getIdentity()?.agentToken) return;
+      const pending = (async () => {
+        try { await this.heartbeat(); } catch (error) {
+          // 保活失败不中断长备份；主循环仍按原策略处理在线/离线执行。
+          await this.writeHealth('DEGRADED', error).catch(() => {});
+        }
+      })();
+      this.keepAlivePromise = pending;
+      void pending.finally(() => {
+        if (this.keepAlivePromise === pending) this.keepAlivePromise = null;
+      });
+    };
+    this.keepAliveTimer = setInterval(beat, interval);
+    this.keepAliveTimer.unref?.();
+  }
+
+  async stopKeepAlive() {
+    if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
+    this.keepAliveTimer = null;
+    if (this.keepAlivePromise) await this.keepAlivePromise.catch(() => {});
+    this.keepAlivePromise = null;
+  }
+
   async start({ signal } = {}) {
     await this.init();
     await this.state.acquireLock();
     this.running = true;
     // 预热采样基线，使第一次心跳即可携带 CPU 与网络速率。
     await this.metricsSampler.warmUp().catch(() => {});
+    this.startKeepAlive();
     try {
       while (this.running && !signal?.aborted) {
         try {
@@ -3291,6 +3333,7 @@ export class BackupAgent {
       }
     } finally {
       this.running = false;
+      await this.stopKeepAlive();
       this.stopDiscovery();
       await this.drainDiscovery().catch(() => {});
       await this.writeHealth('ERROR', new AgentError('AGENT_STOPPED', 'Agent 主循环已退出')).catch(() => {});

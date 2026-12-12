@@ -58,6 +58,7 @@ test('public install.sh is static, shell-parseable, and never embeds deployment 
     'AGENT_NODE_ID=', 'AGENT_NODE_NAME=', 'AGENT_STATE_DIR=', 'AGENT_SOURCE_ROOTS=',
     'AGENT_REPOSITORY_ROOT=', 'AGENT_RESTORE_ROOT=', 'AGENT_ENROLLMENT_TOKEN_FILE=',
     'ExecStart=$NODE_BIN $INSTALL_DIR/agent/src/index.js', 'systemctl restart',
+    'Restart=always', 'StartLimitIntervalSec=0',
     '/api/agent-installer/log', 'rm -f -- "$TOKEN_FILE"',
     'state.previous-', '已保留旧节点身份；将重新注册',
     'Agent 运行时导入验证通过',

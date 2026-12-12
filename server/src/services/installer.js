@@ -452,13 +452,14 @@ cat > "/etc/systemd/system/$SERVICE_NAME" <<UNIT
 Description=L2云备份 Agent
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 WorkingDirectory=$INSTALL_DIR/agent
 EnvironmentFile=$ENVIRONMENT_FILE
 ExecStart=$NODE_BIN $INSTALL_DIR/agent/src/index.js
-Restart=on-failure
+Restart=always
 RestartSec=5
 TimeoutStopSec=30
 UMask=0077

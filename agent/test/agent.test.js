@@ -881,3 +881,49 @@ test('外部 Provider 打开失败会结束并 ACK 本次运行，不停留在�
   assert.equal(stored.result.runId, 'provider-open-failure-run');
   assert.equal(agent.provider.type, 'local-fs');
 });
+
+test('长任务阻塞主循环时独立保活仍持续心跳且不并发重复上报', async (t) => {
+  const f = await agentFixture(t);
+  let heartbeatCount = 0;
+  let activeHeartbeats = 0;
+  let maxActiveHeartbeats = 0;
+  const controlClient = {
+    async heartbeat() {
+      heartbeatCount += 1;
+      activeHeartbeats += 1;
+      maxActiveHeartbeats = Math.max(maxActiveHeartbeats, activeHeartbeats);
+      await delay(35);
+      activeHeartbeats -= 1;
+      return {};
+    },
+  };
+  const agent = new BackupAgent({
+    config: { ...f.config, pollIntervalMs: 20 }, controlClient,
+  });
+  await agent.init();
+  await agent.state.saveIdentity({
+    nodeId: f.config.nodeId, agentToken: 'x'.repeat(48), protocolVersion: '1.0',
+    configVersion: 0, node: { id: f.config.nodeId, name: '长任务节点' }, enrolledAt: new Date().toISOString(),
+  });
+  let releaseLongTask;
+  const longTask = new Promise(resolve => { releaseLongTask = resolve; });
+  let markEntered;
+  const entered = new Promise(resolve => { markEntered = resolve; });
+  let first = true;
+  agent.runOnce = async () => {
+    if (first) {
+      first = false;
+      markEntered();
+      await longTask;
+    }
+    return { online: true, outbox: 0 };
+  };
+  const running = agent.start();
+  await entered;
+  await delay(360);
+  assert.ok(heartbeatCount >= 2, `长任务期间仅收到 ${heartbeatCount} 次心跳`);
+  assert.equal(maxActiveHeartbeats, 1, '保活与主循环不得并发重复心跳');
+  agent.stop();
+  releaseLongTask();
+  await running;
+});

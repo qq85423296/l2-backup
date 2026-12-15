@@ -15,5 +15,5 @@
     "test:frontend": "npm --prefix admin-prototype test",
     "typecheck:frontend": "npm --prefix admin-prototype run typecheck"
   },
-  "version": "1.0.8"
+  "version": "1.0.9"
 }

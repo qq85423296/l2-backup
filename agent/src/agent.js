@@ -7,7 +7,16 @@ import { createHash } from 'node:crypto';
 import { AgentError, publicError } from './errors.js';
 import { ControlClient } from './control-client.js';
 import { StateStore } from './state.js';
-import { directBackup, directRestore, scanSourceInventory, sourceFingerprint } from './backup.js';
+import {
+  PUBLIC_VERSION_LIMITS,
+  backupObjectsEvidence,
+  boundJsonArrayPrefix,
+  directBackup,
+  directRestore,
+  objectsEvidenceDigest,
+  scanSourceInventory,
+  sourceFingerprint,
+} from './backup.js';
 import { previewSources } from './scan-preview.js';
 import { executeRecoveryEvidence } from './recovery-evidence.js';
 import { LocalFsProvider } from './local-fs.js';
@@ -173,6 +182,83 @@ function isOfflineError(error) {
   return error?.code === 'CONTROL_UNREACHABLE';
 }
 
+/**
+ * 事件批量投递预算：与中心 events:batch 契约对齐（每批最多 500 条、
+ * 请求体 6 MiB）。字节预算留出 nodeId/batchId/JSON 包络余量，保证拼批
+ * 后仍在服务端安全限制内，不放宽任何中心限制。
+ */
+const EVENT_BATCH_MAX_EVENTS = 500;
+const EVENT_BATCH_MAX_BYTES = 4 * 1024 * 1024;
+/** 中心 Agent API 请求体硬上限（app.js readJson 6 MiB），不得放宽。 */
+const CONTROL_REQUEST_MAX_BYTES = 6 * 1024 * 1024;
+
+/**
+ * includeObjects 展开读取加密清单的明文上限：与写入侧
+ * backup.js / local-fs.js 的 MAX_MANIFEST_BYTES（64 MiB）一致。
+ * 读取侧此前误用 16 MiB，导致 16–64 MiB 的合法批次无法整批还原。
+ */
+const RESTORE_EXPANSION_MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
+
+/**
+ * 只下载回执预算：中心 DOWNLOAD_ACK 校验 files ≤10000 条，且命令 ACK
+ * 请求体同样受 6 MiB 限制；超预算时按稳定顺序保留前缀并携带
+ * filesTruncated/filesTotal 截断标记，不得把部分回执报作全量。
+ */
+const RESTORE_RECEIPT_MAX_FILES = 10_000;
+const RESTORE_RECEIPT_MAX_BYTES = 3 * 1024 * 1024;
+const RESTORE_RECEIPT_MISSING_LIMIT = 200;
+
+function jsonBytes(value) {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+
+/**
+ * 旧版 Agent 可能把无预算的终态事件写入 Outbox。只有在事件“绝无可能
+ * 已被中心持久化”时才允许发送前重建有界副本：对象/清单条目超 10000
+ * （中心逐事件校验必拒、不入库），或单事件连包络超 6 MiB（请求体必拒）。
+ * 除此之外（如 2.5 MiB、<1 万条的事件）必须原样重放——它可能已被中心
+ * 接收而仅 ACK 丢失，改动内容会撞相同序号不同内容的冲突。重建只针对
+ * 版本证据载荷按 PUBLIC_VERSION_LIMITS 截断并如实置标记；持久化事件
+ * 不被改写，重建确定性保证重试复用同一批次内容。
+ */
+function deliverableEvent(event, nodeId) {
+  const { runId, sequence, type, occurredAt, payload } = event;
+  const wire = { runId, sequence, type, occurredAt, payload };
+  if (type !== 'SUCCEEDED' || !payload || typeof payload !== 'object' || Array.isArray(payload)) return wire;
+  const manifest = Array.isArray(payload.manifest) ? payload.manifest : null;
+  const objects = Array.isArray(payload.objects) ? payload.objects : null;
+  // 单独成批时的完整请求体（batchId 为固定长度 sha256 十六进制）。
+  const singleBodyBytes = jsonBytes({
+    nodeId,
+    batchId: `outbox-v1-${'0'.repeat(64)}`,
+    events: [wire],
+  });
+  const needsRebuild = (manifest !== null && manifest.length > PUBLIC_VERSION_LIMITS.manifestMaxEntries)
+    || (objects !== null && objects.length > PUBLIC_VERSION_LIMITS.objectsMaxEntries)
+    || singleBodyBytes > CONTROL_REQUEST_MAX_BYTES;
+  if (!needsRebuild) return wire;
+  const next = { ...payload };
+  // 缩减前先保留真实完整证据：objectsTotal/objectsDigest/objectsBytes
+  // 一律按原始全量数组重新计算并覆盖，截断的前缀不得冒充全量，控制面
+ // 仍可凭完整证据核验整批完成。
+  if (objects !== null) {
+    const evidence = backupObjectsEvidence(objects);
+    next.objectsTotal = evidence.total;
+    next.objectsDigest = evidence.digest;
+    if (Number.isSafeInteger(evidence.bytes)) next.objectsBytes = evidence.bytes;
+    else delete next.objectsBytes;
+  }
+  if (manifest !== null) {
+    next.manifest = boundJsonArrayPrefix(manifest, PUBLIC_VERSION_LIMITS.manifestMaxEntries, PUBLIC_VERSION_LIMITS.manifestMaxBytes);
+    if (next.manifest.length !== manifest.length) next.manifestTruncated = true;
+  }
+  if (objects !== null) {
+    next.objects = boundJsonArrayPrefix(objects, PUBLIC_VERSION_LIMITS.objectsMaxEntries, PUBLIC_VERSION_LIMITS.objectsMaxBytes);
+    if (next.objects.length !== objects.length) next.objectsTruncated = true;
+  }
+  return { ...wire, payload: next };
+}
+
 /** 与 backup.js descriptorEncryption 同一判定：旧包一律 AES，新包须显式。 */
 function descriptorEncryptionOf(descriptor) {
   const hasAlgorithm = Object.hasOwn(descriptor || {}, 'encryption');
@@ -287,6 +373,41 @@ function normalizeRestoreDownloadFiles(value, { allowRelativeNames = false } = {
     throw new AgentError('OBJECT_NAME_CONFLICT', '恢复下载 files 含重复落盘文件名');
   }
   return files;
+}
+
+/**
+ * 只下载回执按条数与字节预算保留稳定前缀（与中心 DOWNLOAD_ACK 的
+ * files ≤10000 条及命令 ACK 6 MiB 请求体上限对齐）。超预算时携带
+ * filesTruncated/filesTotal 截断标记，并按与备份时 backupObjectsEvidence
+ * 相同的规范化投影计算全量对象证据摘要，供控制面核验整批完成，
+ * 不把部分回执报作全量。
+ */
+function boundRestoreReceipt(files) {
+  const bounded = [];
+  let bytes = 2;
+  for (const file of files) {
+    const entryBytes = jsonBytes(file);
+    const separator = bounded.length > 0 ? 1 : 0;
+    if (bounded.length >= RESTORE_RECEIPT_MAX_FILES || bytes + separator + entryBytes > RESTORE_RECEIPT_MAX_BYTES) {
+      break;
+    }
+    bounded.push(file);
+    bytes += separator + entryBytes;
+  }
+  if (bounded.length === files.length) return { files: bounded };
+  return {
+    files: bounded,
+    filesTruncated: true,
+    filesTotal: files.length,
+    filesOmitted: files.length - bounded.length,
+    filesDigest: objectsEvidenceDigest(files
+      .filter((file) => file.name !== 'descriptor.json')
+      .map((file) => [
+        file.repositoryPath ?? file.name,
+        Number.isSafeInteger(file.sizeBytes) ? file.sizeBytes : null,
+        /^sha256:[a-f0-9]{64}$/.test(file.sha256 || '') ? file.sha256 : null,
+      ])),
+  };
 }
 
 function safeUploadError(error, fallbackCode) {
@@ -986,27 +1107,71 @@ export class BackupAgent {
       await this.ackWaitingCommand(command);
       commandAcks += 1;
     }
-    const pending = this.state.pendingOutbox(50);
+    const pending = this.state.pendingOutbox(EVENT_BATCH_MAX_EVENTS);
     if (pending.length === 0) return { accepted: 0, pending: 0, commandAcks };
-    const events = pending.map(({ runId, sequence, type, occurredAt, payload }) => ({ runId, sequence, type, occurredAt, payload }));
-    // A retry of the same complete list must reuse its batch ID. After a partial
-    // ACK the list changes, so a new ID avoids BATCH_ID_CONFLICT on the old one.
-    const batchId = `outbox-v1-${createHash('sha256').update(JSON.stringify(events)).digest('hex')}`;
-    const response = await this.control.sendEvents(this.config.nodeId, batchId, events);
-    const itemResults = response?.results || response?.eventResults || response?.items;
-    if (!Array.isArray(itemResults)) {
-      throw new AgentError('INVALID_CONTROL_RESPONSE', '事件响应缺少逐事件持久确认，保留全部 Outbox');
+    // 事件按 Outbox 顺序拆成多个批次：每批同时满足中心 events<=500 条与
+    // 请求体 <=6 MiB（字节预算留出 JSON 包络余量）。拆分只依赖剩余列表
+    // 的内容与顺序，重试得到相同批次与 batchId；部分确认后剩余列表变化，
+    // 下一轮自然换新 batchId，避免与旧批内容冲突。
+    const items = pending.map((event) => ({ key: event.eventKey, event: deliverableEvent(event, this.config.nodeId) }));
+    const batches = [];
+    let current = [];
+    let currentBytes = 0;
+    for (const item of items) {
+      const eventBytes = jsonBytes(item.event);
+      if (current.length > 0
+        && (current.length >= EVENT_BATCH_MAX_EVENTS || currentBytes + eventBytes > EVENT_BATCH_MAX_BYTES)) {
+        batches.push(current);
+        current = [];
+        currentBytes = 0;
+      }
+      current.push(item);
+      currentBytes += eventBytes;
     }
-    const accepted = [];
-    for (const result of itemResults) {
-      if (!['ACCEPTED', 'DUPLICATE'].includes(result?.status)) continue;
-      const event = pending.find((candidate) =>
-        (result.eventKey && candidate.eventKey === result.eventKey) ||
-        (candidate.runId === result.runId && candidate.sequence === result.sequence));
-      if (event && !accepted.includes(event.eventKey)) accepted.push(event.eventKey);
+    if (current.length > 0) batches.push(current);
+    let accepted = 0;
+    let firstFailure = null;
+    for (const batch of batches) {
+      const events = batch.map((item) => item.event);
+      // 逐事件确认只允许命中“当前已发送子批次”内的事件（兼容仅回 eventKey
+      // 的响应坐标）；响应声称接受尚未发送的后批事件时忽略之，绝不删除
+      // 未投递事件。
+      const keysByEvent = new Map();
+      for (const item of batch) {
+        keysByEvent.set(`${item.event.runId}:${item.event.sequence}`, item.key);
+        keysByEvent.set(item.key, item.key);
+      }
+      // A retry of the same complete list must reuse its batch ID. After a partial
+      // ACK the list changes, so a new ID avoids BATCH_ID_CONFLICT on the old one.
+      const batchId = `outbox-v1-${createHash('sha256').update(JSON.stringify(events)).digest('hex')}`;
+      let response;
+      try {
+        response = await this.control.sendEvents(this.config.nodeId, batchId, events);
+      } catch (error) {
+        // 断网立即中止本轮，由调用方按离线模式处理；单批协议失败只跳过
+        // 该批，不阻塞其余批次（事件按 runId+sequence 幂等，乱序由中心合并）。
+        if (isOfflineError(error)) throw error;
+        firstFailure ??= error;
+        continue;
+      }
+      const itemResults = response?.results || response?.eventResults || response?.items;
+      if (!Array.isArray(itemResults)) {
+        firstFailure ??= new AgentError('INVALID_CONTROL_RESPONSE', '事件响应缺少逐事件持久确认，保留全部 Outbox');
+        continue;
+      }
+      const acceptedKeys = [];
+      for (const result of itemResults) {
+        if (!['ACCEPTED', 'DUPLICATE'].includes(result?.status)) continue;
+        const key = (typeof result.eventKey === 'string' && keysByEvent.has(result.eventKey))
+          ? keysByEvent.get(result.eventKey)
+          : keysByEvent.get(`${result.runId}:${result.sequence}`);
+        if (key && !acceptedKeys.includes(key)) acceptedKeys.push(key);
+      }
+      if (acceptedKeys.length > 0) await this.state.acknowledgeOutbox(acceptedKeys);
+      accepted += acceptedKeys.length;
     }
-    if (accepted.length > 0) await this.state.acknowledgeOutbox(accepted);
-    return { accepted: accepted.length, pending: this.state.snapshot().outbox.length, commandAcks };
+    if (firstFailure) throw firstFailure;
+    return { accepted, pending: this.state.snapshot().outbox.length, commandAcks };
   }
 
   findTask(payload) {
@@ -1174,6 +1339,9 @@ export class BackupAgent {
           manifestTruncated: result.manifestTruncated,
           objects: result.objects || [],
           objectsTruncated: result.objectsTruncated === true,
+          ...(Number.isSafeInteger(result.objectsTotal) ? { objectsTotal: result.objectsTotal } : {}),
+          ...(result.objectsDigest ? { objectsDigest: result.objectsDigest } : {}),
+          ...(Number.isSafeInteger(result.objectsBytes) ? { objectsBytes: result.objectsBytes } : {}),
           summary: `${result.summary.fileCount} 个文件，${result.summary.sizeBytes} 字节，${result.summary.objectCount} 个加密对象；一致性 ${result.summary.consistency}`
             + (result.summary.filterStats.excludedIncludeCount + result.summary.filterStats.excludedExcludeCount + result.summary.filterStats.excludedDirectoryCount > 0
               ? `；过滤排除 ${result.summary.filterStats.excludedIncludeCount + result.summary.filterStats.excludedExcludeCount} 个文件、${result.summary.filterStats.excludedDirectoryCount} 个目录` : '')
@@ -2266,9 +2434,14 @@ export class BackupAgent {
         }
       }
       if (missing.length > 0) {
-        const failure = new AgentError('DOWNLOAD_INCOMPLETE', `部分批次文件未能下载：${missing.map((item) => item.name).join('、')}`, {
+        // 失败回执同样受 ACK 请求体上限约束：文件与缺失清单按预算截断，
+        // 消息只点名前若干对象并给出总数，不伪造成功也不隐藏失败。
+        const boundedFailure = boundRestoreReceipt(downloaded);
+        const boundedMissing = missing.slice(0, RESTORE_RECEIPT_MISSING_LIMIT);
+        const failure = new AgentError('DOWNLOAD_INCOMPLETE', `部分批次文件未能下载：${boundedMissing.map((item) => item.name).join('、')}`
+          + (missing.length > boundedMissing.length ? ` 等 ${missing.length} 个对象` : ''), {
           retryable: true,
-          missing,
+          missingTotal: missing.length,
         });
         outcome = {
           succeeded: false,
@@ -2277,13 +2450,15 @@ export class BackupAgent {
             restoreJobId,
             versionId,
             targetDir: directory,
-            files: downloaded,
+            files: boundedFailure.files,
             error: publicError(failure),
-            missing,
+            missing: boundedMissing,
+            missingTotal: missing.length,
           },
           message: `${failure.code}: ${failure.message}`,
         };
       } else {
+        const receipt = boundRestoreReceipt(downloaded);
         outcome = {
           succeeded: true,
           result: {
@@ -2293,7 +2468,13 @@ export class BackupAgent {
             targetDir: directory,
             targetSubPath: subPath,
             bytesTotal,
-            files: downloaded,
+            files: receipt.files,
+            ...(receipt.filesTruncated ? {
+              filesTruncated: true,
+              filesTotal: receipt.filesTotal,
+              filesOmitted: receipt.filesOmitted,
+              filesDigest: receipt.filesDigest,
+            } : {}),
           },
           message: `批次文件已原样下载到 ${directory}；共 ${downloaded.length} 个文件，${bytesTotal} 字节；未解密、未解包`,
         };
@@ -2317,6 +2498,9 @@ export class BackupAgent {
    * objectRef——落盘的每个对象（含清单本身）仍是原样密文字节，不向磁盘
    * 写任何明文，也不解包到源目录。云盘批次的 manifest 同样是加密对象，
    * Agent 无法在“仅下载”边界内枚举，必须由中心下发完整 files。
+   * 大目录批次（数十万对象）允许完整展开：清单读取上限与写入侧
+   * MAX_MANIFEST_BYTES（64 MiB）一致，去重用集合线性完成，密文摘要
+   * 逐对象参与落盘核验；回报规模由回执预算约束，不在展开处截断。
    */
   async expandRestoreDownloadBatch(requestedProvider, payload, versionId, files) {
     if (requestedProvider !== 'local-fs') {
@@ -2345,12 +2529,27 @@ export class BackupAgent {
     }
     const manifestObjectRef = descriptor.manifest.objectRef;
     const expanded = [...files];
+    const expandedNames = new Set(files.map((file) => file.name));
+    // 清单解密后按 objectRef 提供期望密文摘要/大小，落盘时逐对象核验；
+    // manifest 对象本身的坐标在解密前即可从描述符获得。
+    const manifestObjectDigests = new Map();
+    manifestObjectDigests.set(manifestObjectRef, {
+      sha256: descriptor.manifest.ciphertextDigest,
+      sizeBytes: descriptor.manifest.ciphertextSize,
+    });
     const pushObject = (objectRef) => {
       if (typeof objectRef !== 'string' || !/^objects\/[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]{64}\.bin$/.test(objectRef)) {
         throw new AgentError('INVALID_FORMAT', '批次描述符包含无效 objectRef');
       }
-      if (expanded.some((file) => file.name === objectRef)) return;
-      expanded.push({ name: objectRef, path: objectRef });
+      if (expandedNames.has(objectRef)) return;
+      expandedNames.add(objectRef);
+      const expected = manifestObjectDigests.get(objectRef);
+      expanded.push({
+        name: objectRef,
+        path: objectRef,
+        ...(expected?.sha256 ? { sha256: expected.sha256 } : {}),
+        ...(Number.isSafeInteger(expected?.sizeBytes) ? { sizeBytes: expected.sizeBytes } : {}),
+      });
     };
     pushObject(manifestObjectRef);
     // 枚举清单中的全部文件对象引用。local-fs 批次一律加密：只在内存中
@@ -2377,7 +2576,7 @@ export class BackupAgent {
       objectRef: manifestObjectRef,
       expectedDigest: descriptor.manifest.ciphertextDigest,
       expectedSize: descriptor.manifest.ciphertextSize,
-      maxPlaintextBytes: 16 * 1024 * 1024,
+      maxPlaintextBytes: RESTORE_EXPANSION_MAX_MANIFEST_BYTES,
     });
     if (manifestObject.plaintextDigest !== descriptor.manifestDigest) {
       throw new AgentError('CHECKSUM_MISMATCH', '批次清单解密摘要与描述符不一致');
@@ -2401,15 +2600,18 @@ export class BackupAgent {
         if (typeof entry.objectRef !== 'string') {
           throw new AgentError('INVALID_FORMAT', '批次清单文件条目缺少 objectRef');
         }
+        if (entry.ciphertextDigest !== undefined) {
+          manifestObjectDigests.set(entry.objectRef, {
+            sha256: entry.ciphertextDigest,
+            ...(Number.isSafeInteger(entry.ciphertextSize) ? { sizeBytes: entry.ciphertextSize } : {}),
+          });
+        }
         pushObject(entry.objectRef);
         fileObjects += 1;
       }
     }
     if (fileObjects !== descriptor.fileCount) {
       throw new AgentError('INVALID_FORMAT', `批次清单文件数（${fileObjects}）与描述符（${descriptor.fileCount}）不一致`);
-    }
-    if (expanded.length > 500) {
-      throw new AgentError('LIMIT_EXCEEDED', '批次对象数量超过单次下载上限 500');
     }
     return expanded;
   }

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { ApiError } from '../lib/errors.js'
 import { nextScheduledRun, validateSchedule, validateTimezone } from '../lib/time.js'
@@ -350,6 +350,90 @@ function rawObjects(version) {
   } catch { return [] }
 }
 
+const VERSION_SUCCESS_EVENT_TYPES = ['RUN_SUCCEEDED', 'RUN_COMPLETED', 'TARGET_COMMITTED', 'SUCCEEDED']
+
+/**
+ * 与 agent/src/backup.js objectsEvidenceDigest 相同的规范化对象证据
+ * 投影：非 descriptor 对象按稳定顺序投影为 [path, sizeBytes, sha256]
+ * （缺失值记 null），取 `backup-objects-evidence/v1` 域 JSON 的 SHA-256。
+ * 两侧实现以固定测试向量锁死，禁止单独演化。
+ */
+function canonicalObjectsDigest(records) {
+  return `sha256:${createHash('sha256').update(`backup-objects-evidence/v1\0${JSON.stringify(records)}`).digest('hex')}`
+}
+
+function snapshotObjectsEvidence(raw) {
+  let bytes = 0
+  let bytesComplete = true
+  const records = raw
+    .filter(object => object.kind !== 'descriptor')
+    .map(object => {
+      if (Number.isSafeInteger(object.sizeBytes)) bytes += object.sizeBytes
+      else bytesComplete = false
+      return [
+        object.path,
+        Number.isSafeInteger(object.sizeBytes) ? object.sizeBytes : null,
+        /^sha256:[a-f0-9]{64}$/.test(object.sha256 || '') ? object.sha256 : null,
+      ]
+    })
+  return { total: raw.length, digest: canonicalObjectsDigest(records), bytes: bytesComplete ? bytes : null }
+}
+
+function receiptObjectsDigest(files) {
+  const records = files
+    .filter(file => file.name !== 'descriptor.json')
+    .map(file => [
+      typeof file.repositoryPath === 'string' && file.repositoryPath ? file.repositoryPath : file.name,
+      Number.isSafeInteger(file.sizeBytes) ? file.sizeBytes : null,
+      /^sha256:[a-f0-9]{64}$/.test(file.sha256 || '') ? file.sha256 : null,
+    ])
+  return canonicalObjectsDigest(records)
+}
+
+/**
+ * 备份登记时持久化的全量对象证据（总数、规范化摘要、非 descriptor 字节
+ * 合计），不改 DB：新版本证据随终态事件 payload_json 原样落库且内容
+ * 不可变；旧版本事件没有证据时，完整（未截断）对象快照可按同一投影
+ * 计算。仅剩 file_count+2 结构数量时不足以判定截断回执完成（无摘要），
+ * 截断回执如实拒绝；证据互相矛盾时同样返回 null。
+ */
+function versionObjectsEvidence(db, version) {
+  const structural = version.provider === 'local-fs' && Number.isSafeInteger(version.file_count)
+    ? version.file_count + 2 : null
+  const event = db.prepare(`SELECT payload_json FROM run_events WHERE run_id=? AND event_type IN (${VERSION_SUCCESS_EVENT_TYPES.map(() => '?').join(',')}) ORDER BY sequence LIMIT 1`)
+    .get(version.run_id, ...VERSION_SUCCESS_EVENT_TYPES)
+  let objectsTotal = null
+  let objectsDigest = null
+  let objectsBytes = null
+  if (event) {
+    try {
+      const payload = JSON.parse(event.payload_json)
+      if (Number.isSafeInteger(payload?.objectsTotal) && payload.objectsTotal >= 0) objectsTotal = payload.objectsTotal
+      if (/^sha256:[a-f0-9]{64}$/.test(String(payload?.objectsDigest || ''))) objectsDigest = payload.objectsDigest
+      if (Number.isSafeInteger(payload?.objectsBytes) && payload.objectsBytes >= 0) objectsBytes = payload.objectsBytes
+    } catch { /* 证据不可读按缺失处理，截断回执将被拒绝 */ }
+  }
+  // 旧版本没有事件证据时，完整未截断快照按同一投影补齐证据（保留原
+  // 完整历史快照兼容）。事件与快照的 total/digest/bytes 任一冲突都判为
+  // 证据矛盾：一律拒绝，绝不能因矛盾退回 null 而让未截断回执绕过核对。
+  let contradiction = false
+  if (!version.objects_truncated) {
+    const raw = rawObjects(version)
+    if (raw.length > 0) {
+      const snapshot = snapshotObjectsEvidence(raw)
+      if (objectsTotal !== null && objectsTotal !== snapshot.total) contradiction = true
+      if (objectsDigest !== null && snapshot.digest !== null && objectsDigest !== snapshot.digest) contradiction = true
+      if (objectsBytes !== null && snapshot.bytes !== null && objectsBytes !== snapshot.bytes) contradiction = true
+      objectsTotal = objectsTotal ?? snapshot.total
+      objectsDigest = objectsDigest ?? snapshot.digest
+      objectsBytes = objectsBytes ?? snapshot.bytes
+    }
+  }
+  if (objectsTotal !== null && structural !== null && objectsTotal !== structural) contradiction = true
+  if (contradiction) return { contradiction: true }
+  return { total: objectsTotal ?? structural, digest: objectsDigest, bytes: objectsBytes }
+}
+
 function mappedObject(raw, version, coordinates) {
   if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string') return null
   let filePath = raw.path
@@ -402,6 +486,15 @@ export function downloadObjectsForVersion(db, version) {
   try {
     const coordinates = versionOperationCoordinates(db, version)
     const result = trustedObjects(version, coordinates)
+    // 本地批次索引不完整（清单过大截断或历史快照缺失）时返回空白名单：
+    // 前端据此只提供整批下载；中心同时在创建恢复时拒绝显式 files。
+    // 整批 includeObjects 下载在内部仍使用可信 descriptor 入口并逐对象核验。
+    if (version.provider === 'local-fs' && !result.objectsComplete) {
+      return {
+        objects: [], objectPaths: [], objectsComplete: false,
+        objectLocationReason: '批次对象索引不完整（清单过大已截断或缺少完整定位快照）；只能整批下载，不支持按对象选择',
+      }
+    }
     return { ...result, objectPaths: result.objects.map(item => item.path), ...(result.objectsComplete ? {} : { objectLocationReason: '旧批次缺少完整对象定位快照；只能选择已明确登记的对象' }) }
   } catch {
     return { objects: [], objectPaths: [], objectsComplete: false, objectLocationReason: '历史对象坐标缺失或不可解析，不能推断下载位置' }
@@ -413,6 +506,9 @@ function normalizeRestoreDownloadFiles(db, version, coordinates, input) {
   const trusted = trust.objects
   let includeObjects = false
   let values = input
+  // 中心只对“用户显式选择对象”执行索引完整性门槛；默认整批入口
+  // （local-fs descriptor.json + includeObjects）不依赖对象快照完整性。
+  const explicitFiles = values !== undefined && values !== null
   if (values === undefined || values === null) {
     if (version.provider === 'local-fs') {
       const descriptor = trusted.find(item => item.path === `versions/${version.run_id}/descriptor.json`)
@@ -420,6 +516,11 @@ function normalizeRestoreDownloadFiles(db, version, coordinates, input) {
       includeObjects = true
     } else if (coordinates.packageNaming) values = [{ objectId: `package:${version.id}` }]
     else throw new ApiError(409, 'FILES_REQUIRED', '旧版多对象云批次必须明确选择已登记的对象，中心不会猜造全部对象清单')
+  }
+  // 索引不完整的本地批次拒绝单选：截断/缺失的对象快照不是权威白名单，
+  // 按 client 请求路径放行会绕开可信定位；只保留整批 includeObjects 下载。
+  if (explicitFiles && version.provider === 'local-fs' && !trust.objectsComplete) {
+    throw new ApiError(409, 'OBJECT_INDEX_INCOMPLETE', '批次对象索引不完整（清单过大已截断或缺少完整定位快照），仅支持整批下载')
   }
   if (!Array.isArray(values) || values.length < 1 || values.length > 500) throw new ApiError(400, 'DOWNLOAD_FILES_INVALID', 'files 必须包含 1 到 500 个对象')
   const files = values.map(item => {
@@ -528,11 +629,15 @@ function validDownloadTargetDir(row, payload) {
   return payload.targetDir
 }
 
-function validDownloadedFiles(row, commandPayload, payload, { partial = false } = {}) {
+function validDownloadedFiles(row, commandPayload, payload, { partial = false, evidence = null } = {}) {
   if (!Array.isArray(payload.files) || payload.files.length < 1 || payload.files.length > 10000) throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '下载回执必须包含非空文件清单')
   const targetDir = validDownloadTargetDir(row, payload)
   const expected = new Map((commandPayload.expectedFiles || commandPayload.files || []).map(file => [file.name, file]))
   const expanded = commandPayload.includeObjects === true
+  const truncated = payload.filesTruncated === true
+  if (truncated && !expanded) {
+    throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '只有整批展开下载的完成回执允许携带截断标记')
+  }
   const hasExpansionSnapshot = expanded && expected.size > 1 && commandPayload.expectedComplete === true
   const names = new Set()
   const files = payload.files.map(file => {
@@ -549,15 +654,95 @@ function validDownloadedFiles(row, commandPayload, payload, { partial = false } 
     if (!Number.isSafeInteger(file.sizeBytes) || file.sizeBytes < 0 || !/^sha256:[a-f0-9]{64}$/.test(file.sha256 || '')) {
       throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '下载回执大小或摘要无效')
     }
+    // 本地整批展开回执的 repositoryPath 必须与已校验的 name 一致
+    //（descriptor 除外），防止用仓库路径字段伪造证据投影键。
+    if (expanded && commandPayload.provider === 'local-fs' && name !== 'descriptor.json'
+      && file.repositoryPath !== undefined && file.repositoryPath !== name) {
+      throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', `下载回执仓库路径与对象名不一致：${name}`)
+    }
     if (expectedFile?.sizeBytes !== undefined && expectedFile.sizeBytes !== file.sizeBytes
       || expectedFile?.sha256 !== undefined && expectedFile.sha256 !== file.sha256) {
       throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '下载回执与请求文件的大小或摘要不一致')
     }
-    return { name, path: file.path, sizeBytes: file.sizeBytes, sha256: file.sha256 }
+    return {
+      name, path: file.path, sizeBytes: file.sizeBytes, sha256: file.sha256,
+      ...(typeof file.repositoryPath === 'string' && file.repositoryPath ? { repositoryPath: file.repositoryPath } : {}),
+    }
   })
+  // 失败回执只做诊断性部分校验（见调用方），完成回执在下方分类校验。
   if (!partial) {
-    for (const name of expected.keys()) if (!names.has(name)) throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', `下载回执缺少请求文件：${name}`)
-    if (expanded && files.length < 2) throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '完整旧格式批次不能只回报 descriptor.json')
+    if (expanded) {
+      // 事件与快照/结构证据矛盾时一律拒绝，未截断回执也不得绕过核对。
+      if (evidence?.contradiction) {
+        throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '批次的整批对象证据互相矛盾，拒绝判定下载完成')
+      }
+      // 描述符必达：整批展开的入口对象必须首先回报，前缀从 descriptor 开始。
+      if (files[0]?.name !== 'descriptor.json') {
+        throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '整批展开回执必须首先回报 descriptor.json')
+      }
+      // 已知前缀的顺序与范围：已回报的登记对象必须是期望顺序的前缀，
+      // 且在回执中的相对顺序与期望一致。
+      const expectedOrder = [...expected.keys()]
+      let cutSeen = false
+      for (const name of expectedOrder) {
+        if (names.has(name)) {
+          if (cutSeen) throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', `下载回执对象超出已知前缀范围：${name}`)
+        } else {
+          cutSeen = true
+        }
+      }
+      const reportedExpected = files.filter(file => expected.has(file.name)).map(file => file.name)
+      if (reportedExpected.join('\n') !== expectedOrder.filter(name => names.has(name)).join('\n')) {
+        throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '下载回执的已知对象顺序与登记顺序不一致')
+      }
+      // 展开顺序 = 登记前缀 + 未登记尾部：已登记对象一旦让位于未登记
+      // 对象，其后不得再出现已登记对象。
+      let seenUnregistered = false
+      for (const file of files) {
+        if (expected.has(file.name)) {
+          if (seenUnregistered) {
+            throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', `已登记对象出现在未登记对象之后：${file.name}`)
+          }
+        } else {
+          seenUnregistered = true
+        }
+      }
+      if (truncated) {
+        // 整批截断回执：完成与否必须核对备份登记时持久化的全量对象证据
+        // （总数+摘要），不采信下载期自报总数；仅剩结构数量（file_count+2）
+        // 不足以判定完成，证据缺失或不可核对时如实拒绝。
+        if (!evidence || !Number.isSafeInteger(evidence.total) || !evidence.digest) {
+          throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '截断回执缺少可核验的整批对象证据摘要，拒绝判定完成')
+        }
+        if (!Number.isSafeInteger(payload.filesTotal) || payload.filesTotal !== evidence.total) {
+          throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', `截断回执文件总数与整批对象证据（${evidence.total}）不一致`)
+        }
+        if (!Number.isSafeInteger(payload.filesOmitted) || payload.filesOmitted < 1
+          || files.length + payload.filesOmitted !== payload.filesTotal
+          || files.length >= payload.filesTotal) {
+          throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '截断回执必须携带正数省略数量且与文件总数一致')
+        }
+        if (payload.filesDigest !== evidence.digest) {
+          throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '截断回执对象证据摘要与备份登记时不一致')
+        }
+        if (files.length < 2) throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '完整旧格式批次不能只回报 descriptor.json')
+      } else {
+        for (const name of expected.keys()) if (!names.has(name)) throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', `下载回执缺少请求文件：${name}`)
+        if (files.length < 2) throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '完整旧格式批次不能只回报 descriptor.json')
+        // 备份索引截断而回执未截断时，同样核对完整数量与从回执重算的
+        // 证据摘要：只收前缀不得判定成功。
+        if (evidence) {
+          if (Number.isSafeInteger(evidence.total) && files.length !== evidence.total) {
+            throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', `回执文件数（${files.length}）与整批对象证据（${evidence.total}）不一致`)
+          }
+          if (evidence.digest && receiptObjectsDigest(files) !== evidence.digest) {
+            throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '回执重算对象证据摘要与备份登记时不一致')
+          }
+        }
+      }
+    } else {
+      for (const name of expected.keys()) if (!names.has(name)) throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', `下载回执缺少请求文件：${name}`)
+    }
   }
   return files
 }
@@ -581,20 +766,52 @@ export function updateDownloadRestoreForAck(db, command, body) {
       .run(JSON.stringify(safeOperationError(payload.error, 'DOWNLOAD_UNKNOWN')), timestamp, row.id)
     return
   }
-  const partial = Array.isArray(payload.files) && payload.files.length
-    ? validDownloadedFiles(row, commandPayload, payload, { partial: true }) : []
   if (body.status === 'FAILED') {
+    // 失败回执单独校验：只做诊断性的部分文件校验，不判定完成，
+    // 成功截断回执不再先经过 partial 路径而被误拒。
+    const partial = Array.isArray(payload.files) && payload.files.length
+      ? validDownloadedFiles(row, commandPayload, payload, { partial: true }) : []
     db.prepare("UPDATE restore_jobs SET status='失败',result_json=?,error_json=?,finished_at=?,updated_at=? WHERE id=?")
       .run(JSON.stringify({ files: partial, targetDir: partial.length ? payload.targetDir : null }), JSON.stringify(safeOperationError(payload.error, 'DOWNLOAD_FAILED')), timestamp, timestamp, row.id)
     return
   }
   if (body.status !== 'COMPLETED') throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '只下载 ACK 状态无效')
   if (payload.restoreJobId !== row.id || payload.versionId !== row.version_id) throw new ApiError(409, 'DOWNLOAD_ACK_MISMATCH', '下载完成必须明确绑定作业与批次')
-  const files = validDownloadedFiles(row, commandPayload, payload)
-  const bytesTotal = files.reduce((total, file) => total + file.sizeBytes, 0)
-  if (payload.bytesTotal !== bytesTotal) throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '下载完成必须返回一致的总字节数')
+  const expanded = commandPayload.includeObjects === true
+  const truncated = payload.filesTruncated === true
+  // 证据在判定完成时读取：备份登记事件或完整快照持久化的全量对象总数、
+  // 规范化摘要与非 descriptor 字节合计（无 DB 变更）。截断与未截断回执
+  // 都需要核对，前缀不得冒充全量。
+  const evidence = expanded
+    ? versionObjectsEvidence(db, db.prepare('SELECT * FROM backup_sets WHERE id=?').get(row.version_id)) : null
+  const files = validDownloadedFiles(row, commandPayload, payload, { evidence })
+  const prefixBytes = files.reduce((total, file) => total + file.sizeBytes, 0)
+  if (truncated) {
+    // 截断回执的总字节是全量字节数，不得小于已回报前缀合计。
+    if (!Number.isSafeInteger(payload.bytesTotal) || payload.bytesTotal < prefixBytes) {
+      throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '截断回执的总字节数必须是不少于已回报文件合计的整数')
+    }
+  } else if (payload.bytesTotal !== prefixBytes) {
+    throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '下载完成必须返回一致的总字节数')
+  }
+  // 备份期证据带非 descriptor 字节合计时，总字节必须等于证据合计加上
+  // 回执中 descriptor 的实际大小；不允许把前缀字节误存为总字节。
+  const descriptorBytes = files.find(file => file.name === 'descriptor.json')?.sizeBytes ?? null
+  if (Number.isSafeInteger(evidence?.bytes) && descriptorBytes !== null
+    && payload.bytesTotal !== evidence.bytes + descriptorBytes) {
+    throw new ApiError(409, 'DOWNLOAD_ACK_INVALID', '回执总字节数与整批对象证据的字节合计不一致')
+  }
+  const bytesTotal = truncated ? payload.bytesTotal : prefixBytes
   db.prepare("UPDATE restore_jobs SET status='已完成',result_json=?,progress_json='{}',error_json=NULL,finished_at=?,updated_at=? WHERE id=?")
-    .run(JSON.stringify({ files, targetDir: payload.targetDir, bytesTotal }), timestamp, timestamp, row.id)
+    .run(JSON.stringify({
+      files, targetDir: payload.targetDir, bytesTotal,
+      ...(truncated ? {
+        filesTruncated: true,
+        filesTotal: payload.filesTotal,
+        filesOmitted: Number.isSafeInteger(payload.filesOmitted) ? payload.filesOmitted : null,
+        ...(payload.filesDigest ? { filesDigest: payload.filesDigest } : {}),
+      } : {}),
+    }), timestamp, timestamp, row.id)
 }
 
 export function createRestore(db, auth, versionId, body, requestId) {

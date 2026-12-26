@@ -26,6 +26,73 @@ import { validateBackupEntryName } from './backup-zip.js';
 
 const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 
+/**
+ * 公开版本摘要（成功事件 / 命令回执）预算。条数上限与中心逐事件校验
+ * （manifest、objects 各 10000 条）一致；字节上限保证单个终态事件连同
+ * JSON 包络仍远小于中心 6 MiB 请求体上限。预算触发截断时必须置
+ * manifestTruncated / objectsTruncated，禁止把部分摘要当作全量上报。
+ */
+export const PUBLIC_VERSION_LIMITS = Object.freeze({
+  manifestMaxEntries: 10_000,
+  manifestMaxBytes: 1536 * 1024,
+  objectsMaxEntries: 10_000,
+  objectsMaxBytes: 2048 * 1024,
+});
+
+/**
+ * 按条数与字节预算保留 JSON 数组稳定前缀。字节计数直接按最终 JSON
+ * 形态累计：包含数组括号与条目间逗号，不用近似值，保证预算外的摘要
+ * 连同包络仍在宣称的上限内。
+ */
+export function boundJsonArrayPrefix(entries, maxEntries, maxBytes) {
+  const bounded = [];
+  let bytes = 2;
+  for (const entry of entries) {
+    const entryBytes = Buffer.byteLength(JSON.stringify(entry));
+    const separator = bounded.length > 0 ? 1 : 0;
+    if (bounded.length >= maxEntries || bytes + separator + entryBytes > maxBytes) break;
+    bounded.push(entry);
+    bytes += separator + entryBytes;
+  }
+  return bounded;
+}
+
+/**
+ * 备份时就固定的全量对象证据：全部对象按稳定顺序投影为
+ * [path, sizeBytes, sha256]（descriptor.json 不参与，其在备份期没有
+ * 密封摘要），取规范化 JSON 的 SHA-256；bytes 为非 descriptor 对象的
+ * 字节合计（任一对象缺 sizeBytes 时为 null）。截断回执必须凭该证据
+ * 在控制面核验整批完成，不依赖下载期自报总数。
+ */
+export function objectsEvidenceDigest(records) {
+  const canonical = JSON.stringify(records);
+  return `sha256:${createHash('sha256').update(`backup-objects-evidence/v1\0${canonical}`).digest('hex')}`;
+}
+
+export function backupObjectsEvidence(objects) {
+  let bytes = 0;
+  let bytesComplete = true;
+  const records = objects
+    .map((object) => {
+      if (object.kind !== 'descriptor') {
+        if (Number.isSafeInteger(object.sizeBytes)) bytes += object.sizeBytes;
+        else bytesComplete = false;
+      }
+      return object;
+    })
+    .filter((object) => object.kind !== 'descriptor')
+    .map((object) => [
+      object.path,
+      Number.isSafeInteger(object.sizeBytes) ? object.sizeBytes : null,
+      /^sha256:[a-f0-9]{64}$/.test(object.sha256 || '') ? object.sha256 : null,
+    ]);
+  return {
+    total: objects.length,
+    digest: objectsEvidenceDigest(records),
+    bytes: bytesComplete ? bytes : null,
+  };
+}
+
 function providerDisplayRoot(provider) {
   return provider.displayRoot || provider.root || null;
 }
@@ -55,26 +122,15 @@ function assertStableStat(before, after, file) {
 }
 
 export function publicVersion(result, repositoryRoot) {
-  const manifest = [];
-  let manifestBytes = 0;
-  let manifestTruncated = false;
-  for (const entry of result.manifest.entries) {
-    const item = {
-      type: entry.type,
-      path: entry.path,
-      ...(entry.type === 'file' ? { size: entry.size, plaintextDigest: entry.plaintextDigest } : {}),
-      mode: entry.mode,
-      mtimeMs: entry.mtimeMs,
-    };
-    const entryBytes = Buffer.byteLength(JSON.stringify(item));
-    if (manifest.length >= 10000 || manifestBytes + entryBytes > 1536 * 1024) {
-      manifestTruncated = true;
-      break;
-    }
-    manifest.push(item);
-    manifestBytes += entryBytes;
-  }
-  if (manifest.length !== result.manifest.entries.length) manifestTruncated = true;
+  const manifest = boundJsonArrayPrefix(result.manifest.entries.map((entry) => ({
+    type: entry.type,
+    path: entry.path,
+    ...(entry.type === 'file' ? { size: entry.size, plaintextDigest: entry.plaintextDigest } : {}),
+    mode: entry.mode,
+    mtimeMs: entry.mtimeMs,
+  })), PUBLIC_VERSION_LIMITS.manifestMaxEntries, PUBLIC_VERSION_LIMITS.manifestMaxBytes);
+  const manifestTruncated = manifest.length !== result.manifest.entries.length;
+  const objectsReport = backupObjectsManifest(result);
   return {
     versionId: result.versionId,
     runId: result.runId,
@@ -89,8 +145,11 @@ export function publicVersion(result, repositoryRoot) {
     manifestCiphertextDigest: result.manifestCiphertextDigest,
     manifest,
     manifestTruncated,
-    objects: backupObjectsManifest(result),
-    objectsTruncated: false,
+    objects: objectsReport.objects,
+    objectsTruncated: objectsReport.truncated,
+    objectsTotal: objectsReport.total,
+    objectsDigest: objectsReport.digest,
+    ...(Number.isSafeInteger(objectsReport.bytes) ? { objectsBytes: objectsReport.bytes } : {}),
     summary: result.summary,
     repositoryRoot,
     ...(result.descriptor?.encryption !== undefined ? {
@@ -106,12 +165,22 @@ export function publicVersion(result, repositoryRoot) {
  * 备份批次对象白名单：供中心持久化 backup_sets.objects_json 并约束
  * 只允许下载白名单内的对象。id 为仓库内对象相对路径（objectRef 或版本
  * 相对路径）；digest 一律密文摘要 ciphertextDigest；明文对象标记 kind。
+ * 先完整构建去重后的全量对象（Set 线性去重，禁止 O(n²) 重复扫描）并
+ * 计算 backupObjectsEvidence 证据，再按预算截断为稳定前缀。返回
+ * { objects, truncated, total, digest, bytes }：total/digest/bytes 为全量
+ * 证据（bytes 为非 descriptor 对象字节合计，缺 sizeBytes 时为 null），
+ * truncated=true 时 objects 仅为前缀，不得把部分摘要当作全量上报。
  */
-export function backupObjectsManifest(result) {
+export function backupObjectsManifest(result, {
+  maxEntries = PUBLIC_VERSION_LIMITS.objectsMaxEntries,
+  maxBytes = PUBLIC_VERSION_LIMITS.objectsMaxBytes,
+} = {}) {
   const descriptor = result.descriptor || {};
   const objects = [];
+  const seen = new Set();
   const push = (id, fields) => {
-    if (objects.some((item) => item.id === id)) return;
+    if (seen.has(id)) return;
+    seen.add(id);
     objects.push({ id, ...fields });
   };
   push(`versions/${descriptor.versionId}/descriptor.json`, {
@@ -161,7 +230,15 @@ export function backupObjectsManifest(result) {
       });
     }
   }
-  return objects;
+  const evidence = backupObjectsEvidence(objects);
+  const bounded = boundJsonArrayPrefix(objects, maxEntries, maxBytes);
+  return {
+    objects: bounded,
+    truncated: bounded.length !== objects.length,
+    total: evidence.total,
+    digest: evidence.digest,
+    bytes: evidence.bytes,
+  };
 }
 
 export function sourceFingerprint(entries) {

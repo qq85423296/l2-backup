@@ -26,6 +26,8 @@ const DIRECTORIES = Object.freeze([
   'source',
   'repository',
   'staging',
+  // 本机节点恢复下载根与备份源、仓库、Agent 状态和暂存保持同级隔离。
+  'downloads',
   'reference-auth',
   'plugins',
   'plugin-archives',
@@ -129,7 +131,10 @@ async function readRuntime() {
   }
 }
 
-export { readRuntime as _readRuntimeForTest }
+export {
+  prepareDirectories as _prepareDirectoriesForTest,
+  readRuntime as _readRuntimeForTest,
+}
 
 async function createRuntime() {
   const value = generatedRuntime()
@@ -240,6 +245,7 @@ export function childEnvironment(kind, runtime, protocol = null) {
     AGENT_PROVIDER: 'local-fs',
     AGENT_REPOSITORY_ROOT: path.join(DATA_ROOT, 'repository'),
     AGENT_RESTORE_ROOT: path.join(DATA_ROOT, 'staging'),
+    AGENT_DOWNLOAD_ROOT: path.join(DATA_ROOT, 'downloads'),
     BACKUP_MASTER_KEY: runtime.BACKUP_MASTER_KEY,
   }
 }

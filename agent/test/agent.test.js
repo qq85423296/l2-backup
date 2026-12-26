@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,9 @@ import { BackupAgent } from '../src/agent.js';
 import { StateStore } from '../src/state.js';
 import { AgentError } from '../src/errors.js';
 import { loadAgentConfig } from '../src/config.js';
-import { directBackup } from '../src/backup.js';
+import { directBackup, objectsEvidenceDigest } from '../src/backup.js';
+import { LocalFsProvider } from '../src/local-fs.js';
+import { encryptionContext, wrapDataKey } from '../src/crypto.js';
 import { CloudDrivePluginRegistry } from '../src/plugins/registry.js';
 
 async function agentFixture(t) {
@@ -949,4 +952,431 @@ test('进度事件写入后立即发往控制面且保留中文阶段', async (t
   assert.equal(sent[0].payload.fileCount, 3);
   assert.equal(sent[0].payload.sizeBytes, 128);
   assert.equal(agent.state.snapshot().outbox.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// P0-2 大目录超限：flushOutbox 稳定拆批/重试/旧积压事件，以及 includeObjects
+// 大批次展开、逐对象摘要核验与截断回执。全部使用批次内合成数据。
+
+async function seedOutboxEvent(agent, runId, sequence, type, payload) {
+  return agent.state.mutate((draft) => {
+    draft.runs[runId] = { runId, sequence, status: 'RUNNING', updatedAt: '2026-12-26T00:00:00.000Z' };
+    draft.outbox.push({
+      eventKey: `${runId}:${sequence}`,
+      batchId: `seed-${runId}-${sequence}`,
+      runId,
+      sequence,
+      type,
+      occurredAt: '2026-12-26T00:00:00.000Z',
+      payload,
+    });
+  });
+}
+
+function requestBodyBytes(attempt) {
+  return Buffer.byteLength(JSON.stringify({
+    nodeId: attempt.nodeId, batchId: attempt.batchId, events: attempt.events,
+  }));
+}
+
+test('flushOutbox 按字节预算稳定拆批，逐事件确认只命中当前已发子批', async (t) => {
+  const f = await agentFixture(t);
+  const calls = [];
+  const control = {
+    async ackCommand() { return {}; },
+    async sendEvents(nodeId, batchId, events) {
+      calls.push({ nodeId, batchId, events });
+      if (calls.length === 1) {
+        // 首批响应额外声称接受了尚未发送的后批事件：不得据此删除未投递事件。
+        return { results: [
+          ...events.map(({ runId, sequence }) => ({ runId, sequence, status: 'ACCEPTED' })),
+          { runId: 'run-big', sequence: 5, status: 'ACCEPTED' },
+        ] };
+      }
+      // 后续批次对该事件如实返回 REJECTED：若首批的越批确认已误删它，
+      // 这里将无法再次投递，最终 Outbox 断言会失败。
+      return { results: events.map(({ runId, sequence }) => ({
+        runId, sequence,
+        status: runId === 'run-big' && sequence === 5 ? 'REJECTED' : 'ACCEPTED',
+      })) };
+    },
+  };
+  const agent = new BackupAgent({ config: f.config, controlClient: control });
+  await agent.state.init();
+  const big = (tag) => ({ blob: 'x'.repeat(2_500_000), tag });
+  await seedOutboxEvent(agent, 'run-big', 1, 'STARTED', { message: '开始' });
+  await seedOutboxEvent(agent, 'run-big', 2, 'SUCCEEDED', big(2));
+  await seedOutboxEvent(agent, 'run-big', 3, 'SUCCEEDED', big(3));
+  await seedOutboxEvent(agent, 'run-big', 4, 'PROGRESS', { stage: '阶段' });
+  await seedOutboxEvent(agent, 'run-big', 5, 'SUCCEEDED', big(5));
+
+  await agent.flushOutbox();
+  assert.ok(calls.length >= 3, `多个大事件应拆成多批，实际 ${calls.length} 批`);
+  for (const attempt of calls) {
+    assert.ok(attempt.events.length <= 500, '每批事件数不得超过中心 500 上限');
+    assert.ok(requestBodyBytes(attempt) <= 6 * 1024 * 1024, '每批请求体不得超过中心 6 MiB 上限');
+  }
+  assert.deepEqual(agent.state.snapshot().outbox.map((event) => event.eventKey), ['run-big:5'],
+    '跨批误确认与 REJECTED 都不得删除未确认事件');
+
+  // 剩余单事件重试：先丢响应再成功，重放必须复用同一批次内容与 batchId。
+  const beforeRetry = calls.length;
+  control.sendEvents = async (nodeId, batchId, events) => {
+    calls.push({ nodeId, batchId, events });
+    if (calls.length === beforeRetry + 1) throw new AgentError('CONTROL_UNREACHABLE', '注入响应丢失', { retryable: true });
+    return { results: events.map(({ runId, sequence }) => ({ runId, sequence, status: 'DUPLICATE' })) };
+  };
+  await assert.rejects(agent.flushOutbox(), { code: 'CONTROL_UNREACHABLE' });
+  await agent.flushOutbox();
+  assert.equal(calls[beforeRetry].batchId, calls[beforeRetry + 1].batchId, '相同剩余列表重试必须复用 batchId');
+  assert.deepEqual(calls[beforeRetry + 1].events, calls[beforeRetry].events);
+  assert.equal(agent.state.snapshot().outbox.length, 0);
+});
+
+test('旧版可接受大事件原样重放：内容一致、不按新预算缩减', async (t) => {
+  const f = await agentFixture(t);
+  const attempts = [];
+  const control = {
+    async ackCommand() { return {}; },
+    async sendEvents(nodeId, batchId, events) {
+      attempts.push({ nodeId, batchId, events });
+      // 首次响应丢失：服务端可能已经持久接收该事件，重放必须逐字节一致。
+      if (attempts.length === 1) throw new AgentError('CONTROL_UNREACHABLE', '注入 ACK 丢失', { retryable: true });
+      return { results: events.map(({ runId, sequence }) => ({ runId, sequence, status: 'DUPLICATE' })) };
+    },
+  };
+  const agent = new BackupAgent({ config: f.config, controlClient: control });
+  await agent.state.init();
+  // 8000 条、约 2.6 MiB：条目 <1 万且单事件含包络 <6 MiB，中心可接受。
+  const objects = Array.from({ length: 8000 }, (_, index) => {
+    const hex = String(index).padStart(64, '0');
+    return {
+      id: `objects/ab/cd/${hex}.bin`, name: `${hex}.bin`, path: `objects/ab/cd/${hex}.bin`,
+      kind: 'object', sha256: `sha256:${'a'.repeat(64)}`, sizeBytes: 40,
+    };
+  });
+  await seedOutboxEvent(agent, 'run-legacy-ok', 1, 'SUCCEEDED', {
+    versionId: 'run-legacy-ok', createdAt: '2026-12-26T00:00:00.000Z', sizeBytes: 1, fileCount: 8000,
+    verification: '强核验', manifestDigest: `sha256:${'c'.repeat(64)}`, summary: '旧版事件',
+    manifest: [], objects, objectsTruncated: false,
+  });
+
+  await assert.rejects(agent.flushOutbox(), { code: 'CONTROL_UNREACHABLE' });
+  await agent.flushOutbox();
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[1].events, attempts[0].events, '重放内容必须与首次完全一致');
+  assert.equal(attempts[1].batchId, attempts[0].batchId);
+  for (const attempt of attempts) {
+    assert.ok(requestBodyBytes(attempt) < 6 * 1024 * 1024, '单事件含包络必须小于 6 MiB');
+  }
+  const replayed = attempts[1].events.at(-1).payload;
+  assert.equal(replayed.objects.length, 8000, '可接受事件不得被缩减');
+  assert.equal(replayed.objectsTruncated, false, '可接受事件不得被改写截断标记');
+  assert.equal(agent.state.snapshot().outbox.length, 0);
+});
+
+test('旧版绝无可能被接受的事件在途有界化并保留真实完整证据', async (t) => {
+  const f = await agentFixture(t);
+  const cases = [
+    { label: '条目超 1 万', count: 30_000, pad: 56, sizeBytes: 40 },
+    { label: '单事件含包络超 6 MiB', count: 9_000, pad: 620, sizeBytes: 40 },
+  ];
+  for (const { label, count, pad, sizeBytes } of cases) {
+    const received = [];
+    const control = {
+      async ackCommand() { return {}; },
+      async sendEvents(nodeId, batchId, events) {
+        received.push(...events);
+        return { results: events.map(({ runId, sequence }) => ({ runId, sequence, status: 'ACCEPTED' })) };
+      },
+    };
+    const agent = new BackupAgent({ config: f.config, controlClient: control });
+    await agent.state.init();
+    const objects = Array.from({ length: count }, (_, index) => ({
+      id: `objects/ab/cd/${'a'.repeat(pad)}${index}.bin`, name: `${index}.bin`,
+      path: `objects/ab/cd/${'a'.repeat(pad)}${index}.bin`,
+      kind: 'object', sha256: `sha256:${'a'.repeat(64)}`, sizeBytes,
+    }));
+    await seedOutboxEvent(agent, `run-legacy-${count}`, 1, 'SUCCEEDED', {
+      versionId: `run-legacy-${count}`, createdAt: '2026-12-26T00:00:00.000Z', sizeBytes: 1, fileCount: count,
+      verification: '强核验', manifestDigest: `sha256:${'c'.repeat(64)}`, summary: '旧版超限事件',
+      manifest: [], objects, objectsTruncated: false,
+    });
+    assert.equal(agent.state.snapshot().outbox[0].payload.objects.length, count, '持久化事件在缩减前保持原样');
+
+    await agent.flushOutbox();
+    assert.equal(received.length, 1, label);
+    const payload = received[0].payload;
+    assert.ok(payload.objects.length <= 10_000, `${label}：缩减后条目不得超过 1 万`);
+    assert.ok(payload.objects.length < count, `${label}：必须实际缩减`);
+    assert.equal(payload.objectsTruncated, true, `${label}：必须如实置截断标记`);
+    assert.equal(payload.objectsTotal, count, `${label}：完整总数证据保留`);
+    assert.match(payload.objectsDigest, /^sha256:[a-f0-9]{64}$/, `${label}：完整摘要证据保留`);
+    assert.equal(payload.objectsBytes, count * sizeBytes, `${label}：完整字节证据保留`);
+    assert.ok(requestBodyBytes({ nodeId: f.config.nodeId, batchId: `outbox-v1-${'0'.repeat(64)}`, events: received }) <= 6 * 1024 * 1024,
+      `${label}：缩减后单事件含包络必须可投递`);
+    assert.equal(agent.state.snapshot().outbox.length, 0, `${label}：投递后清空 Outbox`);
+  }
+});
+
+/**
+ * 构造合成加密批次仓库：descriptor.json + 真实密封的加密清单对象 +
+ * 可选的真实对象文件。对象内容为合成数据（不含任何真实业务数据或凭据），
+ * 清单按 local-fs 备份格式构建，用于验证 includeObjects 展开与整批下载。
+ */
+async function buildSyntheticRepository({ base, fileCount, writeObjects = true, versionId = 'run-synth' }) {
+  const repositoryRoot = path.join(base, 'repository');
+  const masterKey = Buffer.alloc(32, 5);
+  const nodeId = 'node-synth';
+  const taskId = 'task-synth';
+  const provider = await LocalFsProvider.open(repositoryRoot);
+  const dek = randomBytes(32);
+  const manifestContext = encryptionContext({ nodeId, taskId, runId: versionId, versionId, role: 'manifest', relativePath: '' });
+  const entries = [];
+  const objectFacts = [];
+  for (let index = 0; index < fileCount; index += 1) {
+    const content = Buffer.from(`synthetic-object-${index}`, 'utf8');
+    const hex = createHash('sha256').update(content).digest('hex');
+    const objectRef = `objects/${hex.slice(0, 2)}/${hex.slice(2, 4)}/${hex}.bin`;
+    if (writeObjects) {
+      await mkdir(path.dirname(path.join(repositoryRoot, objectRef)), { recursive: true, mode: 0o700 });
+      await writeFile(path.join(repositoryRoot, objectRef), content);
+    }
+    entries.push({
+      type: 'file',
+      path: `data/file-${index}.txt`,
+      size: content.length,
+      plaintextDigest: `sha256:${hex}`,
+      objectRef,
+      ciphertextDigest: `sha256:${hex}`,
+      ciphertextSize: content.length,
+      mode: 0o644,
+      mtimeMs: 1000,
+    });
+    objectFacts.push({ objectRef, sizeBytes: content.length, sha256: `sha256:${hex}` });
+  }
+  const manifest = {
+    format: 'backup-format/1',
+    encrypted: true,
+    encryption: 'AES-256-GCM',
+    versionId,
+    runId: versionId,
+    nodeId,
+    taskId,
+    createdAt: '2026-12-26T00:00:00.000Z',
+    consistency: 'BEST_EFFORT',
+    filterStats: {},
+    entries,
+  };
+  const manifestBytes = Buffer.from(JSON.stringify(manifest));
+  const manifestDigest = `sha256:${createHash('sha256').update(manifestBytes).digest('hex')}`;
+  const manifestReceipt = await provider.encryptBuffer({ value: manifestBytes, dek, context: manifestContext });
+  const wrappedKey = wrapDataKey(masterKey, dek, manifestContext, manifestDigest);
+  const descriptor = {
+    format: 'backup-descriptor/1',
+    encrypted: true,
+    encryption: 'AES-256-GCM',
+    versionId,
+    runId: versionId,
+    nodeId,
+    taskId,
+    targetSubdirectory: '',
+    createdAt: manifest.createdAt,
+    manifestDigest,
+    manifest: {
+      objectRef: manifestReceipt.objectRef,
+      ciphertextDigest: manifestReceipt.ciphertextDigest,
+      ciphertextSize: manifestReceipt.ciphertextSize,
+      manifestDigest,
+    },
+    wrappedKey,
+    fileCount: entries.length,
+    sizeBytes: entries.reduce((total, entry) => total + entry.size, 0),
+    verification: '强核验',
+    verificationLevel: 'FULL_READBACK_SHA256',
+  };
+  await mkdir(path.join(repositoryRoot, 'versions', versionId), { recursive: true, mode: 0o700 });
+  await writeFile(path.join(repositoryRoot, 'versions', versionId, 'descriptor.json'), JSON.stringify(descriptor));
+  return { repositoryRoot, masterKey, manifestBytes, manifestReceipt, objectFacts, descriptor };
+}
+
+function downloadControlStub(acks) {
+  return {
+    async ackCommand(id, body) {
+      acks.push({ id, status: body.status, message: body.message, payload: body.payload || {} });
+      return {};
+    },
+    async sendEvents() { return { results: [] }; },
+  };
+}
+
+test('includeObjects 展开读取 16–64 MiB 加密清单且不再限制 500 对象', async (t) => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'ydy-expand-64m-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const versionId = 'run-expand-64m';
+  const batch = await buildSyntheticRepository({ base, fileCount: 90_000, writeObjects: false, versionId });
+  assert.ok(batch.manifestBytes.length > 16 * 1024 * 1024, '合成清单必须大于旧的 16 MiB 读取上限');
+  assert.ok(batch.manifestBytes.length <= 64 * 1024 * 1024, '合成清单必须不超过写入侧 64 MiB 上限');
+  const agent = new BackupAgent({
+    config: {
+      controlUrl: 'http://control.invalid', nodeId: 'node-synth',
+      stateDir: path.join(base, 'state'), sourceRoots: [path.join(base, 'source')],
+      repositoryRoot: batch.repositoryRoot, restoreRoot: path.join(base, 'restore'),
+      downloadRoot: path.join(base, 'downloads'), masterKey: batch.masterKey, agentVersion: '0.2.6',
+      requestTimeoutMs: 1000, pollIntervalMs: 100, spoolReservedBytes: 0,
+    },
+    controlClient: downloadControlStub([]),
+  });
+  await agent.state.init();
+  const started = Date.now();
+  const expanded = await agent.expandRestoreDownloadBatch('local-fs', { rootRef: batch.repositoryRoot }, versionId, [
+    { name: 'descriptor.json', path: `versions/${versionId}/descriptor.json` },
+  ]);
+  assert.ok(Date.now() - started < 60_000, '大清单展开必须保持线性');
+  assert.equal(expanded.length, 90_000 + 2, 'descriptor + 清单 + 全部文件对象');
+  assert.equal(expanded[0].name, 'descriptor.json');
+  assert.equal(expanded[1].name, batch.manifestReceipt.objectRef);
+  assert.equal(expanded[1].sha256, batch.manifestReceipt.ciphertextDigest);
+  assert.equal(expanded[1].sizeBytes, batch.manifestReceipt.ciphertextSize);
+  const withDigest = expanded.filter((file) => file.sha256);
+  assert.equal(withDigest.length, 90_001, '除 descriptor 外全部携带期望密文摘要');
+  for (const file of withDigest) {
+    assert.match(file.sha256, /^sha256:[a-f0-9]{64}$/);
+    assert.ok(Number.isSafeInteger(file.sizeBytes));
+  }
+});
+
+test('整批下载超过 500 对象逐对象密文摘要核验，完整回执无截断标记', async (t) => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'ydy-download-600-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const versionId = 'run-download-600';
+  const batch = await buildSyntheticRepository({ base, fileCount: 600, versionId });
+  const downloadRoot = path.join(base, 'downloads');
+  const acks = [];
+  const agent = new BackupAgent({
+    config: {
+      controlUrl: 'http://control.invalid', nodeId: 'node-synth',
+      stateDir: path.join(base, 'state'), sourceRoots: [path.join(base, 'source')],
+      repositoryRoot: batch.repositoryRoot, restoreRoot: path.join(base, 'restore'),
+      downloadRoot, masterKey: batch.masterKey, agentVersion: '0.2.6',
+      requestTimeoutMs: 1000, pollIntervalMs: 100, spoolReservedBytes: 0,
+    },
+    controlClient: downloadControlStub(acks),
+  });
+  await agent.state.init();
+  await agent.processCommand({
+    id: `cmd-${versionId}`,
+    type: 'RESTORE_DOWNLOAD',
+    payload: {
+      restoreJobId: `job-${versionId}`, versionId, runId: versionId, taskId: 'task-synth',
+      downloadOnly: true, provider: 'local-fs', includeObjects: true,
+      targetPath: 'batch-600', targetRoot: downloadRoot, rootRef: batch.repositoryRoot,
+      files: [{ name: 'descriptor.json', path: `versions/${versionId}/descriptor.json` }],
+    },
+  });
+  const ack = acks.find((item) => item.status === 'COMPLETED');
+  assert.ok(ack, `下载应完成，实际: ${JSON.stringify(acks.map((a) => [a.status, a.message]))}`);
+  assert.equal(ack.payload.files.length, 602, '600 文件对象 + descriptor + 清单');
+  assert.equal(ack.payload.filesTruncated, undefined, '回执在预算内不得携带截断标记');
+  const expectedBytes = ack.payload.bytesTotal;
+  let sum = 0;
+  for (const file of ack.payload.files) {
+    const repositoryFile = path.join(batch.repositoryRoot, file.repositoryPath);
+    const landed = await readFile(file.path);
+    const original = await readFile(repositoryFile);
+    assert.deepEqual(landed, original, `${file.repositoryPath} 必须与仓库原对象字节一致`);
+    assert.equal(file.sizeBytes, original.length);
+    sum += file.sizeBytes;
+  }
+  assert.equal(expectedBytes, sum, '完整回执总字节等于全部文件合计');
+
+  // 破坏一个对象：整批逐对象密文摘要核验必须拒绝，不得伪报成功。
+  const tampered = path.join(batch.repositoryRoot, batch.objectFacts[3].objectRef);
+  const bytes = await readFile(tampered);
+  bytes[0] ^= 0xff;
+  await writeFile(tampered, bytes);
+  const acks2 = [];
+  const agent2 = new BackupAgent({
+    config: {
+      controlUrl: 'http://control.invalid', nodeId: 'node-synth',
+      stateDir: path.join(base, 'state-2'), sourceRoots: [path.join(base, 'source')],
+      repositoryRoot: batch.repositoryRoot, restoreRoot: path.join(base, 'restore'),
+      downloadRoot: path.join(base, 'downloads-2'), masterKey: batch.masterKey, agentVersion: '0.2.6',
+      requestTimeoutMs: 1000, pollIntervalMs: 100, spoolReservedBytes: 0,
+    },
+    controlClient: downloadControlStub(acks2),
+  });
+  await agent2.state.init();
+  await agent2.processCommand({
+    id: `cmd-${versionId}-tamper`,
+    type: 'RESTORE_DOWNLOAD',
+    payload: {
+      restoreJobId: `job-${versionId}-tamper`, versionId, runId: versionId, taskId: 'task-synth',
+      downloadOnly: true, provider: 'local-fs', includeObjects: true,
+      targetPath: 'batch-tamper', targetRoot: path.join(base, 'downloads-2'), rootRef: batch.repositoryRoot,
+      files: [{ name: 'descriptor.json', path: `versions/${versionId}/descriptor.json` }],
+    },
+  });
+  const failed = acks2.find((item) => item.status === 'FAILED');
+  assert.ok(failed, '对象被篡改时必须如实失败');
+  assert.equal(failed.payload.error.code, 'DOWNLOAD_INCOMPLETE');
+  assert.equal(failed.payload.missing[0].code, 'CHECKSUM_MISMATCH', '逐对象密文摘要核验必须命中');
+});
+
+test('超大批整批下载回报截断回执：filesTotal 与全量证据摘要如实标记', async (t) => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'ydy-download-10k-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const versionId = 'run-download-10k';
+  const fileCount = 10_001;
+  const batch = await buildSyntheticRepository({ base, fileCount, versionId });
+  const downloadRoot = path.join(base, 'downloads');
+  const acks = [];
+  const agent = new BackupAgent({
+    config: {
+      controlUrl: 'http://control.invalid', nodeId: 'node-synth',
+      stateDir: path.join(base, 'state'), sourceRoots: [path.join(base, 'source')],
+      repositoryRoot: batch.repositoryRoot, restoreRoot: path.join(base, 'restore'),
+      downloadRoot, masterKey: batch.masterKey, agentVersion: '0.2.6',
+      requestTimeoutMs: 1000, pollIntervalMs: 100, spoolReservedBytes: 0,
+    },
+    controlClient: downloadControlStub(acks),
+  });
+  await agent.state.init();
+  await agent.processCommand({
+    id: `cmd-${versionId}`,
+    type: 'RESTORE_DOWNLOAD',
+    payload: {
+      restoreJobId: `job-${versionId}`, versionId, runId: versionId, taskId: 'task-synth',
+      downloadOnly: true, provider: 'local-fs', includeObjects: true,
+      targetPath: 'batch-10k', targetRoot: downloadRoot, rootRef: batch.repositoryRoot,
+      files: [{ name: 'descriptor.json', path: `versions/${versionId}/descriptor.json` }],
+    },
+  });
+  const ack = acks.find((item) => item.status === 'COMPLETED');
+  assert.ok(ack, `超大批下载应完成，实际: ${JSON.stringify(acks.map((a) => [a.status, a.message]))}`);
+  const files = ack.payload.files;
+  assert.ok(files.length <= 10_000, '回执条目不超过中心 1 万上限');
+  assert.equal(files.length < fileCount + 2, true, '必须实际截断');
+  assert.equal(ack.payload.filesTruncated, true);
+  assert.equal(ack.payload.filesTotal, fileCount + 2);
+  assert.equal(ack.payload.filesOmitted, fileCount + 2 - files.length);
+  assert.equal(files[0].name, 'descriptor.json');
+  const reportedBytes = files.reduce((total, file) => total + file.sizeBytes, 0);
+  assert.ok(ack.payload.bytesTotal > reportedBytes, '总字节必须是全量字节数而非前缀合计');
+  // 全量证据摘要：descriptor 之外的落地对象按 [path, sizeBytes, sha256] 投影。
+  const descriptorStat = await readFile(path.join(batch.repositoryRoot, 'versions', versionId, 'descriptor.json'));
+  const expectedRecords = [
+    [batch.manifestReceipt.objectRef, batch.manifestReceipt.ciphertextSize, batch.manifestReceipt.ciphertextDigest],
+    ...batch.objectFacts.map((fact) => [fact.objectRef, fact.sizeBytes, fact.sha256]),
+  ];
+  assert.equal(ack.payload.filesDigest, objectsEvidenceDigest(expectedRecords));
+  assert.equal(ack.payload.bytesTotal, batch.manifestReceipt.ciphertextSize
+    + batch.objectFacts.reduce((total, fact) => total + fact.sizeBytes, 0)
+    + descriptorStat.length, '总字节等于证据字节合计加 descriptor 实际大小');
+  // 已回报文件仍逐对象与仓库原对象一致。
+  for (const file of files.slice(0, 50)) {
+    assert.deepEqual(await readFile(file.path), await readFile(path.join(batch.repositoryRoot, file.repositoryPath)));
+  }
+  const allLanded = await readdir(path.join(downloadRoot, 'batch-10k'), { recursive: true });
+  assert.ok(allLanded.filter((name) => name.endsWith('.bin')).length > 10_000, '全部对象仍实际落盘');
 });

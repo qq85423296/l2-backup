@@ -288,6 +288,10 @@ export function loadAgentConfig(env = process.env, { pluginRegistry } = {}) {
     maxBackupBytes: Number(env.AGENT_MAX_BACKUP_BYTES || 1024 * 1024 * 1024 * 1024),
     maxSpoolBytes: Number(env.AGENT_MAX_SPOOL_BYTES || 10 * 1024 * 1024 * 1024),
     spoolReservedBytes: Number(env.AGENT_SPOOL_RESERVED_BYTES || 64 * 1024 * 1024),
+    backupRetryAttempts: env.AGENT_BACKUP_RETRY_ATTEMPTS === undefined || env.AGENT_BACKUP_RETRY_ATTEMPTS === ''
+      ? 2 : Number(env.AGENT_BACKUP_RETRY_ATTEMPTS),
+    backupRetryBaseMs: env.AGENT_BACKUP_RETRY_BASE_MS === undefined || env.AGENT_BACKUP_RETRY_BASE_MS === ''
+      ? 30_000 : Number(env.AGENT_BACKUP_RETRY_BASE_MS),
   };
   for (const key of ['stateDir', 'restoreRoot']) {
     if (!path.isAbsolute(config[key])) throw new AgentError('INVALID_CONFIG', `${key} 必须是绝对路径`);
@@ -305,6 +309,12 @@ export function loadAgentConfig(env = process.env, { pluginRegistry } = {}) {
   }
   if (!Number.isSafeInteger(config.watchReconcileMs) || config.watchReconcileMs < 100 || config.watchReconcileMs > 3_600_000) {
     throw new AgentError('INVALID_CONFIG', 'AGENT_WATCH_RECONCILE_MS 必须在 100..3600000 之间');
+  }
+  if (!Number.isSafeInteger(config.backupRetryAttempts) || config.backupRetryAttempts < 0 || config.backupRetryAttempts > 10) {
+    throw new AgentError('INVALID_CONFIG', 'AGENT_BACKUP_RETRY_ATTEMPTS 必须在 0..10 之间');
+  }
+  if (!Number.isFinite(config.backupRetryBaseMs) || config.backupRetryBaseMs < 0 || config.backupRetryBaseMs > 600_000) {
+    throw new AgentError('INVALID_CONFIG', 'AGENT_BACKUP_RETRY_BASE_MS 必须在 0..600000 毫秒之间');
   }
   return config;
 }

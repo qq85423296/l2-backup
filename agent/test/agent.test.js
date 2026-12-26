@@ -578,6 +578,22 @@ test('环境配置支持 AGENT_HEALTH_FILE 且 CONTROL_URL 优先', async (t) =>
     BACKUP_MASTER_KEY: `base64:${Buffer.alloc(32, 3).toString('base64')}`,
   });
   assert.equal(defaults.healthFile, path.join(f.config.stateDir, 'health.json'));
+  assert.equal(defaults.backupRetryAttempts, 2);
+  assert.equal(defaults.backupRetryBaseMs, 30_000);
+  const retryEnv = {
+    CONTROL_URL: 'https://primary.example',
+    AGENT_NODE_ID: 'node-1',
+    AGENT_STATE_DIR: f.config.stateDir,
+    AGENT_SOURCE_ROOTS: JSON.stringify([f.sourceRoot]),
+    AGENT_REPOSITORY_ROOT: f.config.repositoryRoot,
+    AGENT_RESTORE_ROOT: f.config.restoreRoot,
+    BACKUP_MASTER_KEY: `base64:${Buffer.alloc(32, 3).toString('base64')}`,
+  };
+  const retryZero = loadAgentConfig({ ...retryEnv, AGENT_BACKUP_RETRY_ATTEMPTS: '0', AGENT_BACKUP_RETRY_BASE_MS: '123' });
+  assert.equal(retryZero.backupRetryAttempts, 0);
+  assert.equal(retryZero.backupRetryBaseMs, 123);
+  assert.throws(() => loadAgentConfig({ ...retryEnv, AGENT_BACKUP_RETRY_ATTEMPTS: '11' }), { code: 'INVALID_CONFIG' });
+  assert.throws(() => loadAgentConfig({ ...retryEnv, AGENT_BACKUP_RETRY_BASE_MS: '600001' }), { code: 'INVALID_CONFIG' });
 });
 
 // ---------------------------------------------------------------------------
@@ -884,6 +900,71 @@ test('外部 Provider 打开失败会结束并 ACK 本次运行，不停留在�
   assert.equal(stored.result.error.code, 'AUTH_REQUIRED');
   assert.equal(stored.result.runId, 'provider-open-failure-run');
   assert.equal(agent.provider.type, 'local-fs');
+});
+
+test('备份运行对可重试错误自动重试并在预算耗尽后失败', async (t) => {
+  const f = await agentFixture(t);
+  const stateDir = path.join(f.base, 'state-retry');
+  const registry = new CloudDrivePluginRegistry({ includeBuiltins: false });
+  const calls = { opened: 0, account: 0, binding: 0, lock: 0 };
+  const events = [];
+  const selected = {
+    id: 'external-drive', type: 'plugin',
+    capabilities: {
+      accountBrowse: true, accountAuth: true, backupDraft: true,
+      runtimeAuthorized: false, unattendedWrite: true,
+    },
+    async accountStatus() { return { authorized: true, status: 'READY' }; },
+    async useAccount() { calls.account += 1; return {}; },
+    validateTaskBinding() { calls.binding += 1; },
+    async createBackupDraft() { throw new Error('重试测试不应进入草稿创建'); },
+    async acquireBackupLock() {
+      calls.lock += 1;
+      throw new AgentError('UPSTREAM_ERROR', '模拟临时网络失败', { retryable: true });
+    },
+  };
+  registry.installExternal('external-drive', {
+    version: '1.0.0',
+    statefulFactory: async () => { calls.opened += 1; return selected; },
+    capabilities: { accountAuth: true, backupDraft: true },
+  });
+  const config = {
+    ...f.config,
+    stateDir,
+    healthFile: path.join(stateDir, 'health.json'),
+    backupRetryAttempts: 2,
+    backupRetryBaseMs: 0,
+  };
+  const control = {
+    async ackCommand() { return {}; },
+    async sendEvents(nodeId, batchId, batch) {
+      events.push(...batch);
+      return { results: batch.map((event) => ({ runId: event.runId, sequence: event.sequence, status: 'ACCEPTED' })) };
+    },
+  };
+  const agent = new BackupAgent({ config, controlClient: control, pluginRegistry: registry });
+  await agent.init();
+  const task = {
+    id: 'retry-task', provider: 'external-drive', targetAccountId: 'account-a',
+    sourcePaths: [f.sourceRoot], account: { rootRef: 'external-root', authGeneration: 1 },
+    filters: {}, targets: [], encrypted: true, manualOnly: true,
+  };
+  await agent.processCommand({
+    id: 'retry-command', type: 'BACKUP_RUN',
+    payload: {
+      runId: 'retry-run', taskId: task.id, task, provider: 'external-drive',
+      accountId: 'account-a', targetAccountId: 'account-a', manualTest: true,
+      credential: { account: 'account-a', token: 'test-only-not-a-real-secret' },
+    },
+  });
+  const stored = agent.state.getCommand('retry-command');
+  assert.equal(stored.state, 'FAILED');
+  assert.equal(stored.result.error.code, 'UPSTREAM_ERROR');
+  assert.deepEqual(calls, { opened: 1, account: 1, binding: 1, lock: 3 });
+  const retries = events
+    .filter((event) => event.type === 'PROGRESS' && String(event.payload?.stage || '').startsWith('自动重试'))
+    .map((event) => event.payload.stage);
+  assert.deepEqual(retries, ['自动重试 1/2', '自动重试 2/2']);
 });
 
 test('长任务阻塞主循环时独立保活仍持续心跳且不并发重复上报', async (t) => {

@@ -1279,7 +1279,7 @@ export class BackupAgent {
       if (task?.provider && task.provider !== 'local-fs' && filters.watchEnabled === true) {
         throw new AgentError('CAPABILITY_UNAVAILABLE', '云盘任务禁止 watch 自动写入');
       }
-      const result = await directBackup({
+      const backupRequest = {
         runId,
         taskId,
         nodeId: this.config.nodeId,
@@ -1302,7 +1302,29 @@ export class BackupAgent {
         excludedRoots: [this.state.dir, this.config.restoreRoot, this.config.downloadRoot],
         maxFiles: this.config.maxBackupFiles,
         maxBytes: this.config.maxBackupBytes,
-      });
+      };
+      const retryBudget = Number.isSafeInteger(this.config.backupRetryAttempts)
+        && this.config.backupRetryAttempts >= 0 ? this.config.backupRetryAttempts : 0;
+      const retryBaseMs = Number.isFinite(this.config.backupRetryBaseMs)
+        && this.config.backupRetryBaseMs >= 0 ? this.config.backupRetryBaseMs : 0;
+      const maxAttempts = 1 + retryBudget;
+      let result;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          result = await directBackup(backupRequest);
+          break;
+        } catch (error) {
+          if (isProviderWait(error) || error?.retryable !== true || attempt >= maxAttempts) throw error;
+          const delayMs = Math.min(300_000, retryBaseMs * (2 ** (attempt - 1)));
+          await this.reportRunProgress(
+            runId,
+            `自动重试 ${attempt}/${maxAttempts - 1}`,
+            `第 ${attempt} 次执行失败，${Math.round(delayMs / 1000)} 秒后自动重试`,
+            { attempt: attempt + 1, maxAttempts, error: publicError(error).code },
+          );
+          if (delayMs > 0) await sleep(delayMs);
+        }
+      }
       const configuredTask = (this.state.snapshot().config?.tasks || [])
         .find((candidate) => taskIdOf(candidate) === taskId);
       const wholeConfiguredTask = configuredTask

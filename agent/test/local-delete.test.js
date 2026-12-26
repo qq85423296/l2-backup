@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { LocalFsProvider } from '../src/local-fs.js';
+import { directBackup, directRestore } from '../src/backup.js';
 
 function objectRef(character) {
   const digest = character.repeat(64);
@@ -22,6 +23,7 @@ async function seedVersion(provider, versionId, refs) {
   await mkdir(directory, { recursive: true });
   const descriptor = {
     format: 'backup-descriptor/1', runId: versionId, versionId,
+    encrypted: false, encryption: 'none',
     manifest: { objectRef: refs[0] },
     entries: refs.slice(1).map((ref) => ({ objectRef: ref })),
   };
@@ -75,6 +77,80 @@ test('local deletion honors task subdirectory and scopes object GC to that repos
   assert.match(await readFile(provider.objectPath(rootOnly), 'utf8'), /^sealed:/);
   await assert.rejects(provider.deleteVersion({ versionId: 'root-retained', subdirectory: '../escape' }), { code: 'UNSAFE_PATH' });
   assert.match(await readFile(provider.objectPath(rootOnly), 'utf8'), /^sealed:/);
+});
+
+async function createEncryptedBackups(t) {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'ydy-local-encrypted-gc-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const sourceRoot = path.join(base, 'source');
+  await mkdir(sourceRoot, { recursive: true });
+  await writeFile(path.join(sourceRoot, 'a.txt'), '加密备份文件 A');
+  await writeFile(path.join(sourceRoot, 'b.txt'), '加密备份文件 B，内容更长一些。');
+  const repositoryRoot = path.join(base, 'repository');
+  const masterKey = Buffer.alloc(32, 7);
+  const excludedRoots = [path.join(base, 'state'), path.join(base, 'restore'), path.join(base, 'downloads')];
+  await directBackup({
+    runId: 'run-enc-delete', taskId: 'task-enc', nodeId: 'node-enc',
+    sourcePaths: [path.join(sourceRoot, 'a.txt'), path.join(sourceRoot, 'b.txt')],
+    sourceRoots: [sourceRoot], repositoryRoot, encrypted: true, masterKey, excludedRoots,
+  });
+  await writeFile(path.join(sourceRoot, 'c.txt'), '只在保留批次中的文件 C');
+  await directBackup({
+    runId: 'run-enc-retain', taskId: 'task-enc', nodeId: 'node-enc',
+    sourcePaths: [
+      path.join(sourceRoot, 'a.txt'),
+      path.join(sourceRoot, 'b.txt'),
+      path.join(sourceRoot, 'c.txt'),
+    ],
+    sourceRoots: [sourceRoot], repositoryRoot, encrypted: true, masterKey, excludedRoots,
+  });
+  const provider = await LocalFsProvider.open(repositoryRoot);
+  return { base, sourceRoot, repositoryRoot, masterKey, provider };
+}
+
+test('真实加密批次删除后，剩余加密批次的清单和文件对象不被回收且可恢复', async (t) => {
+  const { base, repositoryRoot, masterKey, provider } = await createEncryptedBackups(t);
+  const deletedDescriptor = JSON.parse(
+    await readFile(path.join(provider.versionsRoot, 'run-enc-delete', 'descriptor.json'), 'utf8'),
+  );
+  const retainedDescriptor = JSON.parse(
+    await readFile(path.join(provider.versionsRoot, 'run-enc-retain', 'descriptor.json'), 'utf8'),
+  );
+  assert.equal(deletedDescriptor.encryption, 'AES-256-GCM');
+  assert.equal(retainedDescriptor.encryption, 'AES-256-GCM');
+  assert.notEqual(deletedDescriptor.manifest.objectRef, retainedDescriptor.manifest.objectRef);
+
+  assert.deepEqual(
+    await provider.deleteVersion({ versionId: 'run-enc-delete', masterKey }),
+    { remoteDeleted: true, removed: 1 },
+  );
+  await assert.rejects(readFile(provider.objectPath(deletedDescriptor.manifest.objectRef)), { code: 'ENOENT' });
+  assert.ok(await readFile(provider.objectPath(retainedDescriptor.manifest.objectRef)));
+
+  const restoreRoot = path.join(base, 'restore');
+  const restored = await directRestore({
+    repositoryRoot, masterKey, versionId: 'run-enc-retain', restoreRoot,
+    targetPath: 'retained', commandId: 'cmd-retain-encrypted',
+  });
+  assert.ok(restored);
+  assert.equal(await readFile(path.join(restoreRoot, 'retained', 'a.txt'), 'utf8'), '加密备份文件 A');
+  assert.equal(await readFile(path.join(restoreRoot, 'retained', 'b.txt'), 'utf8'), '加密备份文件 B，内容更长一些。');
+  assert.equal(await readFile(path.join(restoreRoot, 'retained', 'c.txt'), 'utf8'), '只在保留批次中的文件 C');
+});
+
+test('删除加密批次缺少主密钥时停止对象回收，保留批次仍可恢复', async (t) => {
+  const { base, repositoryRoot, masterKey, provider } = await createEncryptedBackups(t);
+  await assert.rejects(
+    provider.deleteVersion({ versionId: 'run-enc-delete' }),
+    { code: 'INVALID_CONFIG' },
+  );
+  const restoreRoot = path.join(base, 'restore');
+  const restored = await directRestore({
+    repositoryRoot, masterKey, versionId: 'run-enc-retain', restoreRoot,
+    targetPath: 'retained-no-key', commandId: 'cmd-retain-no-key',
+  });
+  assert.ok(restored);
+  assert.equal(await readFile(path.join(restoreRoot, 'retained-no-key', 'c.txt'), 'utf8'), '只在保留批次中的文件 C');
 });
 
 test('local deletion never follows object symlinks or deletes their targets', async (t) => {

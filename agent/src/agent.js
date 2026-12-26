@@ -1693,6 +1693,7 @@ export class BackupAgent {
         rootRef: payload.rootRef,
         accountId: payload.accountId,
         subdirectory: payload.subdirectory ?? '',
+        ...(selected.type === 'local-fs' ? { masterKey: this.config.masterKey } : {}),
         ...(payload.createdAt ?? payload.backupSet?.createdAt ?? this.findTask(payload)?.createdAt) !== undefined
           ? { createdAt: payload.createdAt ?? payload.backupSet?.createdAt ?? this.findTask(payload)?.createdAt } : {},
         config: payload.config || {},

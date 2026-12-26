@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-15T06:22:40.870Z",
+  "generatedAt": "2026-12-26T06:54:54.746Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -12,7 +12,7 @@
     "count": 10
   },
   "publicFileCount": 270,
-  "privateFileCount": 507,
+  "privateFileCount": 506,
   "publicSourceManifest": [
     {
       "path": "admin-prototype/index.html",
@@ -21,13 +21,13 @@
     },
     {
       "path": "admin-prototype/package-lock.json",
-      "bytes": 64537,
-      "sha256": "a0378e0df1d89e71190506a9d01f2d51072962fb3c3ef1ada9dac77464f6351b"
+      "bytes": 64539,
+      "sha256": "292d4c360223aed2c440471714670133de4436b86073cd170685a2a1b5e0a691"
     },
     {
       "path": "admin-prototype/package.json",
-      "bytes": 1354,
-      "sha256": "51f7367362a560c63bdf933ffd8f21c67eae5e7aefe79a482fdd6b68a3cb19d6"
+      "bytes": 1355,
+      "sha256": "8d0dd9627495872dc8a392219deea2fc9eacf2a8a62212d9a515de2c89e09baf"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -481,13 +481,13 @@
     },
     {
       "path": "agent/package.json",
-      "bytes": 1023,
-      "sha256": "b07077539ef29e32e8a04e2f6559fa26134f322892490bb626518f03d8fa684e"
+      "bytes": 1024,
+      "sha256": "9cb994da14243882734b4fe0889fcceb07510ce73b942564a7250d55614a233d"
     },
     {
       "path": "agent/src/agent.js",
-      "bytes": 166495,
-      "sha256": "7f433bdb8e6b518db0b525fee29a81f533ed7049416882da3cc1034c12804da1"
+      "bytes": 166582,
+      "sha256": "dba82088ef8deaefda09fa77e00ee05ab9aa173d9de8ceb921eb2cd40569b00a"
     },
     {
       "path": "agent/src/backup-zip.js",
@@ -541,8 +541,8 @@
     },
     {
       "path": "agent/src/local-fs.js",
-      "bytes": 16308,
-      "sha256": "922efcaa7248d76a137bf3145e6b6ca66fdb342033b9c78a4a7fef3b97c22ca6"
+      "bytes": 22476,
+      "sha256": "8dc4aff4f307b8875811fd0fd2e1f3ac44fa14524bf126ea024e37c0917da891"
     },
     {
       "path": "agent/src/manual-upload.js",
@@ -681,8 +681,8 @@
     },
     {
       "path": "agent/test/local-delete.test.js",
-      "bytes": 4733,
-      "sha256": "f4eaba353fc5e2e44dc7f227978b4e3cef13fe14ea6e2fccb293971724766ad6"
+      "bytes": 8719,
+      "sha256": "068ee0008fdc019fb1e1b678b02c40832493e6752ddcb478f39ee6cea0dcb6f1"
     },
     {
       "path": "agent/test/offline-schedule.test.js",
@@ -756,8 +756,8 @@
     },
     {
       "path": "server/package.json",
-      "bytes": 1757,
-      "sha256": "6bb8f7e40aa85e9a71db4fe80f7fd0f4490c0af505321f6e2d5e0555f33e44d1"
+      "bytes": 1758,
+      "sha256": "21e0a3ea82aaa5d2cfb0b8c0e3fc0db9a661bcf67f9c456db73607eb253fa005"
     },
     {
       "path": "server/src/app.js",
@@ -1493,21 +1493,20 @@
     }
   ],
   "privateSourceManifest": {
-    "count": 503,
+    "count": 502,
     "note": "完整清单仅保存在私有仓库 EXPORT-REPORT.json"
   },
   "excludedDirectories": {
-    "count": 10,
+    "count": 2,
     "reasons": {
-      "generated-sensitive-dependency-or-output-tree": 10
+      "generated-sensitive-dependency-or-output-tree": 2
     }
   },
   "excludedFromPublic": {
-    "count": 640,
+    "count": 637,
     "reasons": {
-      "not-in-strict-export-allowlists": 187,
-      "sensitive-file-denied": 1,
-      "private-provider-protocol-test-or-doc-snapshot": 452
+      "not-in-strict-export-allowlists": 186,
+      "private-provider-protocol-test-or-doc-snapshot": 451
     }
   },
   "publicUnresolvedImports": [],

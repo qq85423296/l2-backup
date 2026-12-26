@@ -6,12 +6,14 @@ import { AgentError } from './errors.js';
 import { fsyncDirectory, hashFile, pathLstat } from './fs-utils.js';
 import { assertNoSymlinkComponents, assertRelativePath, isWithin, safeJoin } from './paths.js';
 import { assertDirectoryCapacity } from './capacity.js';
-import { assertVersionId } from './crypto.js';
+import { assertVersionId, encryptionContext, unwrapDataKey } from './crypto.js';
 import { readSealedObject, readSealedObjectToBuffer, sealObject, verifySealedObject } from './object-codec.js';
 
 // Re-exported for compatibility: the on-disk object header is owned by the
 // shared codec, but callers historically imported it from this module.
 export { OBJECT_HEADER_SIZE } from './object-codec.js';
+
+const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 
 function digestObjectRef(digest) {
   if (!/^sha256:[0-9a-f]{64}$/.test(digest)) throw new AgentError('INVALID_FORMAT', '对象 SHA-256 摘要格式无效');
@@ -62,6 +64,62 @@ function collectDescriptorObjectRefs(value, refs) {
       collectDescriptorObjectRefs(item, refs);
     }
   }
+}
+
+function descriptorEncryption(descriptor) {
+  const hasAlgorithm = Object.hasOwn(descriptor || {}, 'encryption');
+  const hasFlag = Object.hasOwn(descriptor || {}, 'encrypted');
+  // Every pre-optional-encryption descriptor was AES-256-GCM. Only the exact
+  // absence of both fields selects that legacy interpretation.
+  if (!hasAlgorithm && !hasFlag) return 'AES-256-GCM';
+  if (!hasAlgorithm || !hasFlag || typeof descriptor.encrypted !== 'boolean'
+    || !['none', 'AES-256-GCM'].includes(descriptor.encryption)
+    || descriptor.encrypted !== (descriptor.encryption === 'AES-256-GCM')) {
+    throw new AgentError('INVALID_FORMAT', '剩余版本描述符 encryption/encrypted 标志缺失、矛盾或不受支持');
+  }
+  return descriptor.encryption;
+}
+
+function parseGcManifest(manifestObject, versionId, descriptor) {
+  if (descriptor.manifest.manifestDigest !== descriptor.manifestDigest
+    || manifestObject.plaintextDigest !== descriptor.manifestDigest) {
+    throw new AgentError('CHECKSUM_MISMATCH', '剩余版本加密清单摘要不一致；已停止对象回收');
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestObject.value.toString('utf8'));
+  } catch (error) {
+    throw new AgentError('INVALID_FORMAT', '剩余版本加密清单不是有效 JSON；已停止对象回收', { cause: error });
+  }
+  if (manifest?.format !== 'backup-format/1' || manifest.versionId !== versionId
+    || manifest.runId !== descriptor.runId || manifest.nodeId !== descriptor.nodeId
+    || manifest.taskId !== descriptor.taskId || manifest.createdAt !== descriptor.createdAt) {
+    throw new AgentError('INVALID_FORMAT', '剩余版本加密清单身份不匹配；已停止对象回收');
+  }
+  if (!Array.isArray(manifest.entries)) {
+    throw new AgentError('INVALID_FORMAT', '剩余版本加密清单 entries 必须是数组；已停止对象回收');
+  }
+  const hasAlgorithm = Object.hasOwn(descriptor, 'encryption');
+  if (hasAlgorithm) {
+    if (manifest.encryption !== descriptor.encryption || manifest.encrypted !== descriptor.encrypted) {
+      throw new AgentError('INVALID_FORMAT', '剩余版本清单与描述符加密模式不一致；已停止对象回收');
+    }
+  } else if (manifest.encryption !== undefined || manifest.encrypted !== undefined) {
+    throw new AgentError('INVALID_FORMAT', '剩余版本旧 AES 描述符不得搭配带加密标志的新清单；已停止对象回收');
+  }
+  for (const entry of manifest.entries) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+      || !['file', 'directory'].includes(entry.type)) {
+      throw new AgentError('INVALID_FORMAT', '剩余版本加密清单条目无效；已停止对象回收');
+    }
+    if (entry.type === 'file' && typeof entry.objectRef !== 'string') {
+      throw new AgentError('INVALID_FORMAT', '剩余版本加密清单文件条目缺少 objectRef；已停止对象回收');
+    }
+    if (entry.type === 'directory' && entry.objectRef !== undefined) {
+      throw new AgentError('INVALID_FORMAT', '剩余版本加密清单目录条目不得包含 objectRef；已停止对象回收');
+    }
+  }
+  return manifest;
 }
 
 export class LocalFsProvider {
@@ -222,6 +280,60 @@ export class LocalFsProvider {
     return readSealedObjectToBuffer({ ...options, file: this.objectPath(options.objectRef) });
   }
 
+  /**
+   * Collect every object referenced by one remaining version. Encrypted
+   * manifests keep their file object refs inside the authenticated ciphertext,
+   * so GC must decrypt them with the master key before deleting any object.
+   * Any missing key or malformed manifest stops the whole GC pass.
+   */
+  async collectReferencedObjectRefs(descriptor, versionId, masterKey) {
+    const referenced = new Set();
+    collectDescriptorObjectRefs(descriptor, referenced);
+    if (descriptorEncryption(descriptor) === 'none') return referenced;
+    const manifest = descriptor.manifest;
+    if (typeof descriptor.runId !== 'string' || descriptor.runId !== versionId
+      || !manifest || typeof manifest !== 'object' || Array.isArray(manifest)
+      || typeof manifest.objectRef !== 'string'
+      || typeof manifest.ciphertextDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(manifest.ciphertextDigest)
+      || !Number.isSafeInteger(manifest.ciphertextSize) || manifest.ciphertextSize < 0
+      || typeof descriptor.manifestDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(descriptor.manifestDigest)
+      || manifest.manifestDigest !== descriptor.manifestDigest
+      || descriptor.wrappedKey === undefined) {
+      throw new AgentError('INVALID_FORMAT', `剩余版本 ${versionId} 加密描述符缺少可核验的清单坐标；已停止对象回收`);
+    }
+    if (!Buffer.isBuffer(masterKey) || masterKey.length !== 32) {
+      throw new AgentError('INVALID_CONFIG', `剩余版本 ${versionId} 已加密，删除请求未提供主密钥；已停止对象回收`);
+    }
+    const baseContext = {
+      nodeId: descriptor.nodeId,
+      taskId: descriptor.taskId,
+      runId: descriptor.runId,
+      versionId,
+    };
+    const manifestContext = encryptionContext({ ...baseContext, role: 'manifest', relativePath: '' });
+    const dek = unwrapDataKey(masterKey, descriptor.wrappedKey, manifestContext, descriptor.manifestDigest);
+    try {
+      let manifestObject;
+      try {
+        manifestObject = await this.decryptObjectToBuffer({
+          dek,
+          context: manifestContext,
+          objectRef: manifest.objectRef,
+          expectedDigest: manifest.ciphertextDigest,
+          expectedSize: manifest.ciphertextSize,
+          maxPlaintextBytes: MAX_MANIFEST_BYTES,
+        });
+      } catch (error) {
+        throw new AgentError('INVALID_FORMAT', `剩余版本 ${versionId} 加密清单无法读取或解密；已停止对象回收`, { cause: error });
+      }
+      const parsed = parseGcManifest(manifestObject, versionId, descriptor);
+      collectDescriptorObjectRefs(parsed, referenced);
+    } finally {
+      dek.fill(0);
+    }
+    return referenced;
+  }
+
   async readDescriptor(versionId) {
     const file = this.descriptorPath(versionId);
     let text;
@@ -273,12 +385,12 @@ export class LocalFsProvider {
    * a crash can be retried without resurrecting a version or sharing a stale
    * reference set. No symlink is ever traversed.
    */
-  async deleteVersion({ versionId, subdirectory = '' } = {}) {
+  async deleteVersion({ versionId, subdirectory = '', masterKey } = {}) {
     if (subdirectory !== '') {
       assertRelativePath(subdirectory, 'subdirectory');
       const effectiveRoot = safeJoin(this.root, subdirectory, 'subdirectory');
       const effective = await LocalFsProvider.open(effectiveRoot);
-      return effective.deleteVersion({ versionId });
+      return effective.deleteVersion({ versionId, masterKey });
     }
     assertVersionId(versionId);
     const directory = path.join(this.versionsRoot, versionId);
@@ -316,7 +428,9 @@ export class LocalFsProvider {
       if (!stat.isDirectory()) continue;
       const descriptor = path.join(versionDirectory, 'descriptor.json');
       const descriptorStat = await pathLstat(descriptor);
-      if (!descriptorStat) continue;
+      if (!descriptorStat) {
+        throw new AgentError('INVALID_STATE', '剩余版本缺少描述符，无法确认对象引用；已停止对象回收');
+      }
       if (!descriptorStat.isFile() || descriptorStat.isSymbolicLink() || descriptorStat.size > 1024 * 1024) {
         throw new AgentError('INVALID_FORMAT', '剩余版本描述符类型或大小不安全');
       }
@@ -324,7 +438,8 @@ export class LocalFsProvider {
       try { parsed = JSON.parse(await readFile(descriptor, 'utf8')); } catch (error) {
         throw new AgentError('INVALID_FORMAT', '剩余版本描述符不是有效 JSON；已停止对象回收', { cause: error });
       }
-      collectDescriptorObjectRefs(parsed, referenced);
+      const versionRefs = await this.collectReferencedObjectRefs(parsed, entry.name, masterKey);
+      for (const ref of versionRefs) referenced.add(ref);
     }
 
     const collectGarbage = async (current, relativeDirectory = '') => {

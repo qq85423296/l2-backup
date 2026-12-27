@@ -15,6 +15,7 @@ import { assertUniquePackageName, packageName } from './resource-names.js'
 import { historicalPackageTarget, snapshotEncryptionDto } from './package-targets.js'
 import { getProviderDefinition } from './provider-registry.js'
 import { accountDefaultBackupDirectory } from './organization-settings.js'
+import { activeDeletion } from './backup-delete.js'
 
 const TERMINAL_RUNS = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED'])
 
@@ -331,6 +332,11 @@ export function setVersionLock(db, auth, versionId, locked, requestId) {
   return transaction(db, () => {
     const version = scopedVersion(db, auth, versionId)
     if (version.deleted_at) throw new ApiError(409, 'VERSION_DELETED', '备份版本已删除，不能修改锁定状态')
+    // 删除命令仍在途（排队/送达/受理）时不得新增锁定：完成回执仍会删除
+    // 版本，事后加锁只会给出虚假保护。解除锁定不受影响。
+    if (locked && activeDeletion(db, version.id)) {
+      throw new ApiError(409, 'DELETE_IN_PROGRESS', '版本已有进行中的删除命令，不能锁定；请等待删除结果或人工核查')
+    }
     db.prepare('UPDATE backup_sets SET locked=? WHERE id=?').run(locked ? 1 : 0, version.id)
     audit(db, auth, locked ? '锁定备份版本' : '解锁备份版本', version.id, requestId)
     return { id: version.id, locked }
@@ -579,6 +585,13 @@ export function createDownloadRestore(db, auth, versionId, body, requestId) {
   const commandId = randomUUID()
   const timestamp = nowIso()
   const persist = () => {
+  // 事务内复核批次仍在且未进入删除中：删除在途时不得新发起下载恢复，
+  // 避免下载一个可能随即被删除回执置删的批次（幂等事务与直接入口共用）。
+  const current = db.prepare('SELECT * FROM backup_sets WHERE id=?').get(version.id)
+  if (!current || current.deleted_at) throw new ApiError(409, 'VERSION_DELETED', '备份批次已删除，不能下载')
+  if (activeDeletion(db, version.id)) {
+    throw new ApiError(409, 'DELETE_IN_PROGRESS', '版本已有进行中的删除命令，不能发起下载恢复')
+  }
   db.prepare(`INSERT INTO restore_jobs(
       id,organization_id,version_id,task_id,node_id,target_path,operation,target_root,files_json,status,operator_user_id,created_at,updated_at
     ) VALUES(?,?,?,?,?,?,?,?,?,'排队中',?,?,?)`).run(id, node.organization_id, version.id, version.task_id, node.id,
@@ -823,6 +836,11 @@ export function createRestore(db, auth, versionId, body, requestId) {
   requireEnabledAccountProvider(db, account)
   requirePermission(db, auth, 'restore.create', { nodeId: version.node_id })
   requirePermission(db, auth, 'restore.create', { accountId: account.id })
+  // 删除命令在途（排队/送达/受理）时拒绝新恢复，避免恢复一个可能随即
+  // 被删除回执置删的版本；结果未知（UNKNOWN）无在途命令，抢救下载保留。
+  if (activeDeletion(db, version.id)) {
+    throw new ApiError(409, 'DELETE_IN_PROGRESS', '版本已有进行中的删除命令，不能发起恢复')
+  }
   if (account.provider !== version.provider) throw new ApiError(409, 'ACCOUNT_SNAPSHOT_MISMATCH', '版本 Provider 与当前账号不一致')
   if (version.verification !== '强核验') throw new ApiError(409, 'VERIFICATION_REQUIRED', '仅允许恢复强核验版本')
   const coordinates = versionOperationCoordinates(db, version)

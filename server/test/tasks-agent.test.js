@@ -6,8 +6,9 @@ import { bootstrapAccountId, createUser, enrollAgent, login, request, startTestS
 import { dispatchDueTasks } from '../src/scheduler.js'
 import { ensureProviderRegistrySchema } from '../src/services/provider-registry.js'
 import { ensureUserAlertsSchema } from '../src/services/user-alerts.js'
-import { receiveEventBatch } from '../src/services/agent.js'
-import { createDownloadRestore, downloadObjectsForVersion, updateDownloadRestoreForAck } from '../src/services/control.js'
+import { receiveEventBatch, ackCommand } from '../src/services/agent.js'
+import { createDownloadRestore, createRestore, createRun as createProductionRun, downloadObjectsForVersion, setVersionLock, updateDownloadRestoreForAck } from '../src/services/control.js'
+import { deleteBackupVersion, enqueueBackupVersionDeletion, enqueueTaskRetentionCleanup } from '../src/services/backup-delete.js'
 
 let server, admin, agentToken, accountId, appliedTaskId
 
@@ -757,5 +758,370 @@ test('端口无关：证据矛盾一律拒绝；事件对象条目超 1 万被�
     assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM backup_sets WHERE id=?').get(bigRunId).count, 0)
   } finally {
     closeDatabase(fixture.db)
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 端口无关回归（E组 2026-12-27 保护方向补缺）：删除命令在途时反向保护
+// 锁定与恢复；删除结果未知时自动保留清理不重发命令。
+
+function deletionGuardFixture(options = {}) {
+  const fixture = portFreeFixture()
+  fixture.db.prepare(`UPDATE backup_tasks SET config_status='已应用',apply_requested=1,desired_version=1,
+    applied_version=1,enabled=1,retention_json=? WHERE id=?`)
+    .run(JSON.stringify(options.retention ?? { keepLast: 3, minDays: 7, protectLatest: true }), fixture.taskId)
+  return fixture
+}
+
+function registerGuardVersion(fixture, createdAt, label) {
+  const created = createProductionRun(fixture.db, fixture.auth, fixture.taskId, `req-guard-${crypto.randomUUID()}`)
+  const runId = created.run.id
+  const node = fixture.db.prepare('SELECT * FROM nodes WHERE id=?').get(fixture.nodeId)
+  const response = receiveEventBatch(fixture.db, node, {
+    nodeId: fixture.nodeId,
+    batchId: `guard-batch-${runId}`,
+    events: [{
+      runId, sequence: 1, type: 'RUN_SUCCEEDED', occurredAt: new Date().toISOString(),
+      payload: {
+        versionId: runId, createdAt, sizeBytes: 7, fileCount: 1, verification: '强核验',
+        manifestDigest: `sha256:${'a'.repeat(64)}`, summary: `保护缺口合成批次 ${label}`, manifest: [],
+      },
+    }],
+  })
+  assert.equal(response.results[0].status, 'ACCEPTED', JSON.stringify(response))
+  return runId
+}
+
+function guardDeletionAckPayload(fixture, commandId, extra = {}) {
+  const command = fixture.db.prepare('SELECT * FROM commands WHERE id=?').get(commandId)
+  const payload = JSON.parse(command.payload_json)
+  return {
+    deletionId: payload.deletionId,
+    versionId: payload.versionId,
+    runId: payload.runId,
+    taskId: payload.taskId,
+    accountId: payload.accountId,
+    provider: payload.provider,
+    rootRef: payload.rootRef,
+    subdirectory: payload.subdirectory,
+    authGeneration: payload.config.authGeneration,
+    namePath: payload.config.namePath === undefined ? null : payload.config.namePath,
+    taskName: payload.taskName,
+    ...extra,
+  }
+}
+
+function guardAckDeletion(fixture, commandId, status, payload) {
+  const node = fixture.db.prepare('SELECT * FROM nodes WHERE id=?').get(fixture.nodeId)
+  return ackCommand(fixture.db, node, commandId, { nodeId: fixture.nodeId, status, message: '保护缺口合成 ACK', payload })
+}
+
+const inFlightError = error => error.code === 'DELETE_IN_PROGRESS' && error.status === 409
+
+test('端口无关：删除在途（手动/保留/父级）拒绝新增锁定与恢复且无副作用，明确失败后恢复正常', async () => {
+  const fixture = deletionGuardFixture()
+  try {
+    const future = index => new Date(Date.now() + (10 - index) * 60000).toISOString()
+    const vManual = registerGuardVersion(fixture, future(1), 'manual-inflight')
+    const vRetention = registerGuardVersion(fixture, future(2), 'retention-inflight')
+    const vParent = registerGuardVersion(fixture, future(3), 'parent-inflight')
+    assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM backup_delete_requests').get().count, 0)
+
+    const manualCommand = deleteBackupVersion(fixture.db, fixture.auth, vManual, 'req-guard-manual').commandId
+    const retentionCommand = enqueueBackupVersionDeletion(fixture.db,
+      fixture.db.prepare('SELECT * FROM storage_accounts WHERE id=?').get(fixture.accountId),
+      fixture.db.prepare('SELECT * FROM backup_sets WHERE id=?').get(vRetention), null, 'retention').commandId
+    const parentNow = new Date().toISOString()
+    fixture.db.prepare(`INSERT INTO resource_delete_requests(id,organization_id,resource_type,resource_id,requester_user_id,status,
+      delete_contents,uninstall_agent,command_id,steps_json,updated_at,error_json,created_at,started_at,finished_at)
+      VALUES(?,?,?,?,?,'PENDING',1,0,NULL,'{}',?,NULL,?,NULL,NULL)`)
+      .run('parent-req-guard-1', fixture.organizationId, 'task', fixture.taskId, 'user-p0', parentNow, parentNow)
+    const parentCommand = enqueueBackupVersionDeletion(fixture.db,
+      fixture.db.prepare('SELECT * FROM storage_accounts WHERE id=?').get(fixture.accountId),
+      fixture.db.prepare('SELECT * FROM backup_sets WHERE id=?').get(vParent), 'user-p0', 'resource',
+      { parentRequestId: 'parent-req-guard-1' }).commandId
+    assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM backup_delete_requests').get().count, 3)
+
+    for (const [label, versionId] of [['手动', vManual], ['保留', vRetention], ['父级', vParent]]) {
+      const beforeCommands = fixture.db.prepare('SELECT COUNT(*) AS count FROM commands').get().count
+      const beforeRestores = fixture.db.prepare('SELECT COUNT(*) AS count FROM restore_jobs').get().count
+      const beforeAudit = fixture.db.prepare('SELECT COUNT(*) AS count FROM audit_logs').get().count
+      assert.throws(() => setVersionLock(fixture.db, fixture.auth, versionId, true, `req-lock-${label}`), inFlightError, `${label}删除在途时锁定应被拒绝`)
+      assert.throws(() => createDownloadRestore(fixture.db, fixture.auth, versionId, { targetPath: `guard/${label}` }, `req-download-${label}`), inFlightError, `${label}删除在途时只下载恢复应被拒绝`)
+      assert.throws(() => createRestore(fixture.db, fixture.auth, versionId, { targetPath: `guard/stage-${label}` }, `req-restore-${label}`), inFlightError, `${label}删除在途时旧恢复应被拒绝`)
+      assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM commands').get().count, beforeCommands, `${label}不得新增命令`)
+      assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM restore_jobs').get().count, beforeRestores, `${label}不得新增恢复任务`)
+      assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM audit_logs').get().count, beforeAudit, `${label}不得新增审计`)
+      assert.equal(fixture.db.prepare('SELECT locked FROM backup_sets WHERE id=?').get(versionId).locked, 0, `${label}锁定位不得被写入`)
+    }
+
+    // 在途删除照常完成：原有删除链路不回归。
+    guardAckDeletion(fixture, manualCommand, 'ACCEPTED', {})
+    guardAckDeletion(fixture, manualCommand, 'COMPLETED', { ...guardDeletionAckPayload(fixture, manualCommand), remoteDeleted: true })
+    assert.ok(fixture.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(vManual).deleted_at)
+
+    // 明确失败且无在途后：可正常锁定与恢复。
+    guardAckDeletion(fixture, retentionCommand, 'FAILED', { ...guardDeletionAckPayload(fixture, retentionCommand), error: { code: 'UPSTREAM_FAILED', message: '合成上游失败' } })
+    assert.equal(fixture.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(vRetention).deleted_at, null)
+    assert.equal(setVersionLock(fixture.db, fixture.auth, vRetention, true, 'req-lock-after-fail').locked, true)
+    const download = createDownloadRestore(fixture.db, fixture.auth, vRetention, { targetPath: 'guard/after-fail' }, 'req-download-after-fail')
+    assert.equal(fixture.db.prepare('SELECT status FROM restore_jobs WHERE id=?').get(download.restoreJob.id).status, '排队中')
+    assert.ok(createRestore(fixture.db, fixture.auth, vRetention, { targetPath: 'guard/stage-after-fail' }, 'req-restore-after-fail').commandId)
+    // 父级在途删除仍拒绝锁定。
+    assert.throws(() => setVersionLock(fixture.db, fixture.auth, vParent, true, 'req-lock-parent-2'), inFlightError)
+  } finally {
+    closeDatabase(fixture.db)
+  }
+})
+
+test('端口无关：删除受理中同样拒绝锁定与恢复；结果未知保留抢救下载与人工锁定', async () => {
+  const fixture = deletionGuardFixture()
+  try {
+    const future = index => new Date(Date.now() + (10 - index) * 60000).toISOString()
+    const accepted = registerGuardVersion(fixture, future(1), 'accepted')
+    const unknownRescue = registerGuardVersion(fixture, future(2), 'unknown-rescue')
+    const unknownRetry = registerGuardVersion(fixture, future(3), 'unknown-retry')
+    const acceptedCommand = deleteBackupVersion(fixture.db, fixture.auth, accepted, 'req-guard-accepted').commandId
+    guardAckDeletion(fixture, acceptedCommand, 'ACCEPTED', {})
+    assert.throws(() => setVersionLock(fixture.db, fixture.auth, accepted, true, 'req-lock-accepted'), inFlightError, '受理中的删除仍应拒绝锁定')
+    assert.throws(() => createDownloadRestore(fixture.db, fixture.auth, accepted, { targetPath: 'guard/accepted' }, 'req-download-accepted'), inFlightError)
+    assert.throws(() => createRestore(fixture.db, fixture.auth, accepted, { targetPath: 'guard/stage-accepted' }, 'req-restore-accepted'), inFlightError)
+
+    const unknownCommand = deleteBackupVersion(fixture.db, fixture.auth, unknownRescue, 'req-guard-unknown').commandId
+    guardAckDeletion(fixture, unknownCommand, 'ACCEPTED', {})
+    guardAckDeletion(fixture, unknownCommand, 'UNKNOWN', { ...guardDeletionAckPayload(fixture, unknownCommand), error: { code: 'UPSTREAM_UNKNOWN', message: '合成结果未知' } })
+    const request = fixture.db.prepare('SELECT * FROM backup_delete_requests WHERE command_id=?').get(unknownCommand)
+    assert.equal(request.status, 'UNKNOWN')
+    assert.equal(fixture.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(unknownRescue).deleted_at, null, 'UNKNOWN 不删除版本')
+    // 结果未明没有在途命令：抢救下载与人工锁定保护必须保留；下载中的
+    // 恢复任务同时继续阻挡新删除（既有保护不退化）。
+    assert.ok(createDownloadRestore(fixture.db, fixture.auth, unknownRescue, { targetPath: 'guard/rescue' }, 'req-download-rescue').commandId)
+    assert.throws(() => deleteBackupVersion(fixture.db, fixture.auth, unknownRescue, 'req-delete-rescue-active'), error => error.code === 'RESTORE_ACTIVE' && error.status === 409)
+    assert.equal(setVersionLock(fixture.db, fixture.auth, unknownRescue, true, 'req-lock-rescue').locked, true)
+    // 另一结果未明版本（无在途下载）：手动重试删除仍可用，并按手动确认结果删除。
+    const retryCommand = deleteBackupVersion(fixture.db, fixture.auth, unknownRetry, 'req-guard-unknown-retry').commandId
+    guardAckDeletion(fixture, retryCommand, 'UNKNOWN', { ...guardDeletionAckPayload(fixture, retryCommand), error: { code: 'UPSTREAM_UNKNOWN', message: '合成结果未知' } })
+    const manualRetry = deleteBackupVersion(fixture.db, fixture.auth, unknownRetry, 'req-guard-manual-retry')
+    guardAckDeletion(fixture, manualRetry.commandId, 'COMPLETED', { ...guardDeletionAckPayload(fixture, manualRetry.commandId), remoteDeleted: true })
+    assert.ok(fixture.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(unknownRetry).deleted_at)
+  } finally {
+    closeDatabase(fixture.db)
+  }
+})
+
+test('端口无关：删除结果未知后自动保留清理不重发命令；明确失败可重试；坏时间不按超期清理', async () => {
+  const fixture = deletionGuardFixture({ retention: { keepLast: 1, minDays: 0, protectLatest: true } })
+  try {
+    const future = index => new Date(Date.now() + index * 60000).toISOString()
+    const older = registerGuardVersion(fixture, future(9), 'unknown-outcome')
+    registerGuardVersion(fixture, future(10), 'newest')
+    const command = deleteBackupVersion(fixture.db, fixture.auth, older, 'req-retain-unknown').commandId
+    guardAckDeletion(fixture, command, 'ACCEPTED', {})
+    guardAckDeletion(fixture, command, 'UNKNOWN', { ...guardDeletionAckPayload(fixture, command), error: { code: 'UPSTREAM_UNKNOWN', message: '合成结果未知' } })
+    // 时间流逝（批次变旧）后下一轮自动清理：不应对结果未明版本再次发删除命令。
+    const aged = new Date(Date.now() - 30 * 86400000).toISOString()
+    const newerAged = new Date(Date.now() - 29 * 86400000).toISOString()
+    const newestId = fixture.db.prepare('SELECT id FROM backup_sets WHERE task_id=? AND id<>?').get(fixture.taskId, older).id
+    fixture.db.prepare('UPDATE backup_sets SET created_at=? WHERE id=?').run(aged, older)
+    fixture.db.prepare('UPDATE backup_sets SET created_at=? WHERE id=?').run(newerAged, newestId)
+    const requestsBefore = fixture.db.prepare('SELECT COUNT(*) AS count FROM backup_delete_requests').get().count
+    assert.equal(enqueueTaskRetentionCleanup(fixture.db, fixture.taskId, 'next-round'), 0, '自动清理必须跳过结果未明的版本')
+    assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM backup_delete_requests').get().count, requestsBefore)
+    // 人工核查记录不被清除或改写。
+    const kept = fixture.db.prepare('SELECT * FROM backup_delete_requests WHERE command_id=?').get(command)
+    assert.equal(kept.status, 'UNKNOWN')
+    assert.equal(JSON.parse(kept.error_json).code, 'BACKUP_DELETE_UNKNOWN')
+  } finally {
+    closeDatabase(fixture.db)
+  }
+
+  // 明确失败（FAILED）后自动清理允许重试入队。
+  const failedFixture = deletionGuardFixture({ retention: { keepLast: 1, minDays: 0, protectLatest: true } })
+  try {
+    const future = index => new Date(Date.now() + index * 60000).toISOString()
+    const failed = registerGuardVersion(failedFixture, future(9), 'failed-outcome')
+    registerGuardVersion(failedFixture, future(10), 'newest')
+    const command = deleteBackupVersion(failedFixture.db, failedFixture.auth, failed, 'req-retain-failed').commandId
+    guardAckDeletion(failedFixture, command, 'ACCEPTED', {})
+    guardAckDeletion(failedFixture, command, 'FAILED', { ...guardDeletionAckPayload(failedFixture, command), error: { code: 'UPSTREAM_FAILED', message: '合成失败' } })
+    const failedNewest = failedFixture.db.prepare('SELECT id FROM backup_sets WHERE task_id=? AND id<>?').get(failedFixture.taskId, failed).id
+    failedFixture.db.prepare('UPDATE backup_sets SET created_at=? WHERE id=?').run(new Date(Date.now() - 30 * 86400000).toISOString(), failed)
+    failedFixture.db.prepare('UPDATE backup_sets SET created_at=? WHERE id=?').run(new Date(Date.now() - 29 * 86400000).toISOString(), failedNewest)
+    assert.equal(enqueueTaskRetentionCleanup(failedFixture.db, failedFixture.taskId, 'retry-round'), 1, '明确失败后自动清理允许重试')
+    assert.ok(failedFixture.db.prepare("SELECT 1 AS ok FROM backup_delete_requests WHERE version_id=? AND status='PENDING' AND reason='retention'").get(failed))
+  } finally {
+    closeDatabase(failedFixture.db)
+  }
+
+  // 不可解析的版本时间不得当成超期候选。
+  const badTimeFixture = deletionGuardFixture({ retention: { keepLast: 1, minDays: 0, protectLatest: true } })
+  try {
+    const future = index => new Date(Date.now() + index * 60000).toISOString()
+    const badTime = registerGuardVersion(badTimeFixture, future(9), 'bad-time')
+    const newest = registerGuardVersion(badTimeFixture, future(10), 'newest')
+    badTimeFixture.db.prepare("UPDATE backup_sets SET created_at='not-a-timestamp' WHERE id=?").run(badTime)
+    badTimeFixture.db.prepare("UPDATE backup_sets SET created_at='~tilde-newest' WHERE id=?").run(newest)
+    assert.equal(enqueueTaskRetentionCleanup(badTimeFixture.db, badTimeFixture.taskId, 'bad-time-round'), 0, '不可解析时间不得按超期入队删除')
+    assert.equal(badTimeFixture.db.prepare('SELECT COUNT(*) AS count FROM backup_delete_requests WHERE version_id=?').get(badTime).count, 0)
+    assert.equal(badTimeFixture.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(badTime).deleted_at, null)
+  } finally {
+    closeDatabase(badTimeFixture.db)
+  }
+})
+
+test('端口无关：先锁定与在途恢复仍阻挡删除（既有保护不退化）', async () => {
+  const fixture = deletionGuardFixture()
+  try {
+    const future = index => new Date(Date.now() + (10 - index) * 60000).toISOString()
+    const locked = registerGuardVersion(fixture, future(1), 'locked-blocks-delete')
+    setVersionLock(fixture.db, fixture.auth, locked, true, 'req-lock-block')
+    assert.throws(() => deleteBackupVersion(fixture.db, fixture.auth, locked, 'req-delete-locked'), error => error.code === 'VERSION_LOCKED' && error.status === 409)
+    setVersionLock(fixture.db, fixture.auth, locked, false, 'req-unlock-block')
+    assert.doesNotThrow(() => deleteBackupVersion(fixture.db, fixture.auth, locked, 'req-delete-unlocked'), '解锁后删除不再被锁定阻挡')
+
+    const downloading = registerGuardVersion(fixture, future(2), 'restore-blocks-delete')
+    createDownloadRestore(fixture.db, fixture.auth, downloading, { targetPath: 'guard/active-download' }, 'req-download-block')
+    assert.throws(() => deleteBackupVersion(fixture.db, fixture.auth, downloading, 'req-delete-active'), error => error.code === 'RESTORE_ACTIVE' && error.status === 409)
+    assert.equal(fixture.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(downloading).deleted_at, null)
+  } finally {
+    closeDatabase(fixture.db)
+  }
+})
+
+test('端口无关：无效时间批次不占保留名额，应保护的正常版本不被挤出误删', async () => {
+  const fixture = deletionGuardFixture({ retention: { keepLast: 2, minDays: 0, protectLatest: true } })
+  try {
+    // 以未来时间注册避免注册期自动清理干扰，再改期进入混合新旧时间场景。
+    const future = index => new Date(Date.now() + (20 - index) * 60000).toISOString()
+    const bad = registerGuardVersion(fixture, future(0), 'bad-time-newest')
+    const newest = registerGuardVersion(fixture, future(1), 'newest')
+    const second = registerGuardVersion(fixture, future(2), 'second')
+    const older1 = registerGuardVersion(fixture, future(3), 'older1')
+    const older2 = registerGuardVersion(fixture, future(4), 'older2')
+    assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM backup_delete_requests').get().count, 0)
+    const age = (versionId, createdAt) => fixture.db.prepare('UPDATE backup_sets SET created_at=? WHERE id=?').run(createdAt, versionId)
+    age(bad, 'not-a-timestamp')
+    age(newest, '2026-01-04T00:00:00.000Z')
+    age(second, '2026-01-03T00:00:00.000Z')
+    age(older1, '2026-01-02T00:00:00.000Z')
+    age(older2, '2026-01-01T00:00:00.000Z')
+    // 字符串降序把 not-a-timestamp 排最前；有效序为 newest、second、older1、older2。
+    assert.equal(enqueueTaskRetentionCleanup(fixture.db, fixture.taskId, 'mixed-time-round'), 2, '只清理确实多出的两个旧版')
+    const queued = fixture.db.prepare('SELECT version_id FROM backup_delete_requests').all().map(row => row.version_id).sort()
+    assert.deepEqual(queued, [older1, older2].sort(), '最新两个正常版本受 keepLast=2 保护')
+    assert.ok(!queued.includes(second), '正常版本不得被无效时间批次挤出保留窗口而误删')
+    assert.ok(!queued.includes(newest))
+    assert.equal(fixture.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(bad).deleted_at, null, '无效时间批次不删')
+    assert.equal(enqueueTaskRetentionCleanup(fixture.db, fixture.taskId, 'mixed-time-round-2'), 0, '重复轮次不扩删')
+    assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM backup_delete_requests').get().count, 2)
+  } finally {
+    closeDatabase(fixture.db)
+  }
+})
+
+test('端口无关：在途或结果未决删除批次不占保留名额，正常版本按有效序受保护', async () => {
+  const fixture = deletionGuardFixture({ retention: { keepLast: 1, minDays: 0, protectLatest: true } })
+  try {
+    const future = index => new Date(Date.now() + (20 - index) * 60000).toISOString()
+    const unknownNewest = registerGuardVersion(fixture, future(0), 'unknown-newest')
+    const newest = registerGuardVersion(fixture, future(1), 'newest')
+    const older = registerGuardVersion(fixture, future(2), 'older')
+    const age = (versionId, createdAt) => fixture.db.prepare('UPDATE backup_sets SET created_at=? WHERE id=?').run(createdAt, versionId)
+    age(unknownNewest, '2026-01-04T00:00:00.000Z')
+    age(newest, '2026-01-03T00:00:00.000Z')
+    age(older, '2026-01-02T00:00:00.000Z')
+    const command = deleteBackupVersion(fixture.db, fixture.auth, unknownNewest, 'req-slot-unknown').commandId
+    guardAckDeletion(fixture, command, 'ACCEPTED', {})
+    guardAckDeletion(fixture, command, 'UNKNOWN', { ...guardDeletionAckPayload(fixture, command), error: { code: 'UPSTREAM_UNKNOWN', message: '合成结果未知' } })
+    assert.equal(fixture.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(unknownNewest).deleted_at, null)
+    // 未决批次可能实际已删，不占名额：有效序 [newest, older]，保护 newest，清 older。
+    assert.equal(enqueueTaskRetentionCleanup(fixture.db, fixture.taskId, 'unresolved-slot-round'), 1)
+    assert.deepEqual(fixture.db.prepare('SELECT version_id FROM backup_delete_requests WHERE reason=?').all('retention').map(row => row.version_id), [older])
+    assert.ok(!fixture.db.prepare('SELECT 1 AS ok FROM backup_delete_requests WHERE version_id=? AND reason=?').get(newest, 'retention'), '正常新版本不得被未决批次挤出保留窗口')
+    assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM backup_delete_requests WHERE version_id=?').get(unknownNewest).count, 1, '未决记录不被清除或改写')
+    assert.equal(enqueueTaskRetentionCleanup(fixture.db, fixture.taskId, 'unresolved-slot-round-2'), 0, '重复轮次不扩删')
+  } finally {
+    closeDatabase(fixture.db)
+  }
+
+  // 在途（PENDING）删除同样不占名额。
+  const pendingFixture = deletionGuardFixture({ retention: { keepLast: 1, minDays: 0, protectLatest: true } })
+  try {
+    const future = index => new Date(Date.now() + (20 - index) * 60000).toISOString()
+    const pendingNewest = registerGuardVersion(pendingFixture, future(0), 'pending-newest')
+    const newest = registerGuardVersion(pendingFixture, future(1), 'newest')
+    const older = registerGuardVersion(pendingFixture, future(2), 'older')
+    const age = (versionId, createdAt) => pendingFixture.db.prepare('UPDATE backup_sets SET created_at=? WHERE id=?').run(createdAt, versionId)
+    age(pendingNewest, '2026-01-04T00:00:00.000Z')
+    age(newest, '2026-01-03T00:00:00.000Z')
+    age(older, '2026-01-02T00:00:00.000Z')
+    deleteBackupVersion(pendingFixture.db, pendingFixture.auth, pendingNewest, 'req-slot-pending')
+    assert.equal(enqueueTaskRetentionCleanup(pendingFixture.db, pendingFixture.taskId, 'pending-slot-round'), 1)
+    assert.deepEqual(pendingFixture.db.prepare('SELECT version_id FROM backup_delete_requests WHERE reason=?').all('retention').map(row => row.version_id), [older])
+    assert.ok(!pendingFixture.db.prepare('SELECT 1 AS ok FROM backup_delete_requests WHERE version_id=? AND reason=?').get(newest, 'retention'))
+  } finally {
+    closeDatabase(pendingFixture.db)
+  }
+})
+
+test('端口无关：锁定、在途下载、明确失败版本仍按既有份数规则占保留名额', async () => {
+  const scenario = retention => deletionGuardFixture({ retention })
+  // 锁定的完好版本排最前仍占名额：次新与旧版照常清理，锁定版本不删。
+  const lockedFixture = scenario({ keepLast: 1, minDays: 0, protectLatest: true })
+  try {
+    const future = index => new Date(Date.now() + (20 - index) * 60000).toISOString()
+    const locked = registerGuardVersion(lockedFixture, future(0), 'locked-newest')
+    const middle = registerGuardVersion(lockedFixture, future(1), 'middle')
+    const older = registerGuardVersion(lockedFixture, future(2), 'older')
+    const age = (versionId, createdAt) => lockedFixture.db.prepare('UPDATE backup_sets SET created_at=? WHERE id=?').run(createdAt, versionId)
+    age(locked, '2026-01-05T00:00:00.000Z')
+    age(middle, '2026-01-04T00:00:00.000Z')
+    age(older, '2026-01-03T00:00:00.000Z')
+    setVersionLock(lockedFixture.db, lockedFixture.auth, locked, true, 'req-slot-lock')
+    assert.equal(enqueueTaskRetentionCleanup(lockedFixture.db, lockedFixture.taskId, 'locked-slot-round'), 2)
+    assert.deepEqual(lockedFixture.db.prepare('SELECT version_id FROM backup_delete_requests').all().map(row => row.version_id).sort(), [middle, older].sort())
+    assert.equal(lockedFixture.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(locked).deleted_at, null)
+  } finally {
+    closeDatabase(lockedFixture.db)
+  }
+
+  // 在途下载（活跃恢复）版本排最前仍占名额：不删它，其余照常清理。
+  const downloadFixture = scenario({ keepLast: 1, minDays: 0, protectLatest: true })
+  try {
+    const future = index => new Date(Date.now() + (20 - index) * 60000).toISOString()
+    const downloading = registerGuardVersion(downloadFixture, future(0), 'downloading-newest')
+    const middle = registerGuardVersion(downloadFixture, future(1), 'middle')
+    const older = registerGuardVersion(downloadFixture, future(2), 'older')
+    const age = (versionId, createdAt) => downloadFixture.db.prepare('UPDATE backup_sets SET created_at=? WHERE id=?').run(createdAt, versionId)
+    age(downloading, '2026-01-05T00:00:00.000Z')
+    age(middle, '2026-01-04T00:00:00.000Z')
+    age(older, '2026-01-03T00:00:00.000Z')
+    createDownloadRestore(downloadFixture.db, downloadFixture.auth, downloading, { targetPath: 'slot/download-active' }, 'req-slot-download')
+    assert.equal(enqueueTaskRetentionCleanup(downloadFixture.db, downloadFixture.taskId, 'download-slot-round'), 2)
+    assert.deepEqual(downloadFixture.db.prepare('SELECT version_id FROM backup_delete_requests').all().map(row => row.version_id).sort(), [middle, older].sort())
+    assert.equal(downloadFixture.db.prepare('SELECT deleted_at FROM backup_sets WHERE id=?').get(downloading).deleted_at, null)
+  } finally {
+    closeDatabase(downloadFixture.db)
+  }
+
+  // 明确失败（FAILED，确定还在）版本排最前仍占名额：在窗口内不重发，其余照常清理。
+  const failedFixture = scenario({ keepLast: 1, minDays: 0, protectLatest: true })
+  try {
+    const future = index => new Date(Date.now() + (20 - index) * 60000).toISOString()
+    const failed = registerGuardVersion(failedFixture, future(0), 'failed-newest')
+    const middle = registerGuardVersion(failedFixture, future(1), 'middle')
+    const older = registerGuardVersion(failedFixture, future(2), 'older')
+    const age = (versionId, createdAt) => failedFixture.db.prepare('UPDATE backup_sets SET created_at=? WHERE id=?').run(createdAt, versionId)
+    age(failed, '2026-01-05T00:00:00.000Z')
+    age(middle, '2026-01-04T00:00:00.000Z')
+    age(older, '2026-01-03T00:00:00.000Z')
+    const command = deleteBackupVersion(failedFixture.db, failedFixture.auth, failed, 'req-slot-failed').commandId
+    guardAckDeletion(failedFixture, command, 'ACCEPTED', {})
+    guardAckDeletion(failedFixture, command, 'FAILED', { ...guardDeletionAckPayload(failedFixture, command), error: { code: 'UPSTREAM_FAILED', message: '合成失败' } })
+    assert.equal(enqueueTaskRetentionCleanup(failedFixture.db, failedFixture.taskId, 'failed-slot-round'), 2)
+    assert.deepEqual(failedFixture.db.prepare('SELECT version_id FROM backup_delete_requests WHERE reason=?').all('retention').map(row => row.version_id).sort(), [middle, older].sort())
+    assert.equal(failedFixture.db.prepare('SELECT COUNT(*) AS count FROM backup_delete_requests WHERE version_id=?').get(failed).count, 1)
+  } finally {
+    closeDatabase(failedFixture.db)
   }
 })

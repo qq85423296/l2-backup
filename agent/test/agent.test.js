@@ -580,6 +580,7 @@ test('环境配置支持 AGENT_HEALTH_FILE 且 CONTROL_URL 优先', async (t) =>
   assert.equal(defaults.healthFile, path.join(f.config.stateDir, 'health.json'));
   assert.equal(defaults.backupRetryAttempts, 2);
   assert.equal(defaults.backupRetryBaseMs, 30_000);
+  assert.equal(defaults.backupRetryTotalMs, 1_800_000);
   const retryEnv = {
     CONTROL_URL: 'https://primary.example',
     AGENT_NODE_ID: 'node-1',
@@ -592,8 +593,13 @@ test('环境配置支持 AGENT_HEALTH_FILE 且 CONTROL_URL 优先', async (t) =>
   const retryZero = loadAgentConfig({ ...retryEnv, AGENT_BACKUP_RETRY_ATTEMPTS: '0', AGENT_BACKUP_RETRY_BASE_MS: '123' });
   assert.equal(retryZero.backupRetryAttempts, 0);
   assert.equal(retryZero.backupRetryBaseMs, 123);
+  assert.equal(retryZero.backupRetryTotalMs, 1_800_000);
+  assert.equal(loadAgentConfig({ ...retryEnv, AGENT_BACKUP_RETRY_TOTAL_MS: '0' }).backupRetryTotalMs, 0);
+  assert.equal(loadAgentConfig({ ...retryEnv, AGENT_BACKUP_RETRY_TOTAL_MS: '45000' }).backupRetryTotalMs, 45_000);
   assert.throws(() => loadAgentConfig({ ...retryEnv, AGENT_BACKUP_RETRY_ATTEMPTS: '11' }), { code: 'INVALID_CONFIG' });
   assert.throws(() => loadAgentConfig({ ...retryEnv, AGENT_BACKUP_RETRY_BASE_MS: '600001' }), { code: 'INVALID_CONFIG' });
+  assert.throws(() => loadAgentConfig({ ...retryEnv, AGENT_BACKUP_RETRY_TOTAL_MS: '-1' }), { code: 'INVALID_CONFIG' });
+  assert.throws(() => loadAgentConfig({ ...retryEnv, AGENT_BACKUP_RETRY_TOTAL_MS: '86400001' }), { code: 'INVALID_CONFIG' });
 });
 
 // ---------------------------------------------------------------------------
@@ -965,6 +971,376 @@ test('备份运行对可重试错误自动重试并在预算耗尽后失败', as
     .filter((event) => event.type === 'PROGRESS' && String(event.payload?.stage || '').startsWith('自动重试'))
     .map((event) => event.payload.stage);
   assert.deepEqual(retries, ['自动重试 1/2', '自动重试 2/2']);
+});
+
+// ---------------------------------------------------------------------------
+// 运行级重试与成功摘要回归（通用有状态插件替身，不引入任何供应商分支）。
+// 内层错误带 retryBudgetExhausted=true 时外层不再重新发起同一次上传；
+// 等待、鉴权、配置、校验等非暂态错误不重试；其他暂态错误保留同一
+// runId、有限退避与次数，并受总重试时限约束。
+
+function genericStatefulBackupDouble({ onLock = null, onPublishObjects = null, onVerifyObject = null, draftPendingOperation = null } = {}) {
+  const calls = {
+    useAccount: 0, validateTaskBinding: 0, acquireBackupLock: 0, releaseBackupLock: 0,
+    storePlaintextObject: 0, storePlaintextBuffer: 0, createBackupDraft: 0,
+    publishBackupObjects: 0, readPlaintextObjectToBuffer: 0, verifyPlaintextObject: 0,
+    markObjectsVerified: 0, publishDescriptor: 0, readDescriptor: 0, completeBackup: 0,
+  };
+  const archive = new Map();
+  const committed = new Map();
+  let currentDraft = null;
+  const digestOf = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+  const provider = {
+    id: 'external-drive',
+    type: 'plugin',
+    displayRoot: '/external-bound-root',
+    capabilities: {
+      accountBrowse: true, accountAuth: true, backupDraft: true, plaintextBackup: true,
+    },
+    calls,
+    async ensureSpool() {},
+    async accountStatus() { return { authorized: true, status: 'READY' }; },
+    async useAccount(input) {
+      calls.useAccount += 1;
+      return { accountId: input.accountId };
+    },
+    clearPackageNaming() {},
+    usePackageNaming() {},
+    validateTaskBinding() { calls.validateTaskBinding += 1; },
+    async acquireBackupLock(runId) {
+      calls.acquireBackupLock += 1;
+      await onLock?.(runId, calls);
+    },
+    async releaseBackupLock() { calls.releaseBackupLock += 1; },
+    async storePlaintextObject({ input, archivePath }) {
+      calls.storePlaintextObject += 1;
+      const chunks = [];
+      for await (const chunk of input) chunks.push(Buffer.from(chunk));
+      const bytes = Buffer.concat(chunks);
+      archive.set(archivePath, bytes);
+      return { archivePath, plaintextDigest: digestOf(bytes), plaintextSize: bytes.length };
+    },
+    async readPlaintextObject({ archivePath, expectedDigest, expectedSize, output }) {
+      const bytes = archive.get(archivePath);
+      if (!bytes) throw new AgentError('VERSION_NOT_FOUND', `明文对象不存在: ${archivePath}`);
+      const digest = digestOf(bytes);
+      if (expectedSize !== bytes.length) throw new AgentError('CHECKSUM_MISMATCH', '明文对象大小不一致');
+      if (expectedDigest && digest !== expectedDigest) throw new AgentError('CHECKSUM_MISMATCH', '明文对象摘要不一致');
+      if (output) {
+        await new Promise((resolve, reject) => {
+          output.on('error', reject);
+          output.end(bytes, resolve);
+        });
+      }
+      return { archivePath, plaintextDigest: digest, plaintextSize: bytes.length };
+    },
+    async storePlaintextBuffer({ value, archivePath }) {
+      calls.storePlaintextBuffer += 1;
+      const bytes = Buffer.from(value);
+      archive.set(archivePath, bytes);
+      return { archivePath, plaintextDigest: digestOf(bytes), plaintextSize: bytes.length };
+    },
+    async createBackupDraft({ descriptor, objects }) {
+      calls.createBackupDraft += 1;
+      currentDraft = { descriptor, objects, ...(draftPendingOperation ? { pendingOperation: draftPendingOperation } : {}) };
+      return currentDraft;
+    },
+    async loadBackupDraft() { return currentDraft; },
+    async publishBackupObjects() {
+      calls.publishBackupObjects += 1;
+      await onPublishObjects?.();
+    },
+    async readPlaintextObjectToBuffer({ archivePath, expectedDigest, expectedSize }) {
+      calls.readPlaintextObjectToBuffer += 1;
+      const bytes = archive.get(archivePath);
+      if (!bytes) throw new AgentError('VERSION_NOT_FOUND', `明文对象不存在: ${archivePath}`);
+      if (expectedSize !== bytes.length) throw new AgentError('CHECKSUM_MISMATCH', '明文对象大小不一致');
+      const digest = digestOf(bytes);
+      if (expectedDigest && digest !== expectedDigest) throw new AgentError('CHECKSUM_MISMATCH', '明文对象摘要不一致');
+      return { value: bytes, plaintextDigest: digest, plaintextSize: bytes.length };
+    },
+    async verifyPlaintextObject({ archivePath, expectedDigest }) {
+      calls.verifyPlaintextObject += 1;
+      await onVerifyObject?.();
+      const bytes = archive.get(archivePath);
+      if (!bytes) throw new AgentError('VERSION_NOT_FOUND', `明文对象不存在: ${archivePath}`);
+      const digest = digestOf(bytes);
+      if (expectedDigest && digest !== expectedDigest) throw new AgentError('CHECKSUM_MISMATCH', '明文对象摘要不一致');
+      return { plaintextDigest: digest, plaintextSize: bytes.length };
+    },
+    async markObjectsVerified() { calls.markObjectsVerified += 1; },
+    async publishDescriptor(runId, descriptor) {
+      calls.publishDescriptor += 1;
+      committed.set(runId, JSON.stringify(descriptor));
+      return true;
+    },
+    async readDescriptor(runId) {
+      calls.readDescriptor += 1;
+      const text = committed.get(runId);
+      if (text === undefined) throw new AgentError('VERSION_NOT_FOUND', `云端版本不存在: ${runId}`);
+      return JSON.parse(text);
+    },
+    async completeBackup() { calls.completeBackup += 1; },
+  };
+  return { provider, calls, archive, committed };
+}
+
+async function statefulBackupFixture(t, {
+  onLock = null, onPublishObjects = null, onVerifyObject = null, draftPendingOperation = null,
+  config: configOverrides = {}, now = null,
+} = {}) {
+  const f = await agentFixture(t);
+  const double = genericStatefulBackupDouble({ onLock, onPublishObjects, onVerifyObject, draftPendingOperation });
+  const events = [];
+  const control = {
+    async ackCommand() { return {}; },
+    async sendEvents(nodeId, batchId, batch) {
+      events.push(...batch);
+      return { results: batch.map((event) => ({ runId: event.runId, sequence: event.sequence, status: 'ACCEPTED' })) };
+    },
+  };
+  const config = {
+    ...f.config,
+    provider: 'external-drive',
+    backupRetryAttempts: 2,
+    backupRetryBaseMs: 0,
+    ...configOverrides,
+  };
+  const agent = new BackupAgent({
+    config, controlClient: control, provider: double.provider, ...(now ? { now } : {}),
+  });
+  await agent.init();
+  const task = {
+    id: 'task-stateful-backup', provider: 'external-drive', targetAccountId: 'account-a',
+    sourcePaths: [f.sourceRoot], account: { rootRef: 'external-root', authGeneration: 1 },
+    filters: {}, targets: [], encrypted: false, manualOnly: true,
+  };
+  const runCommand = async (overrides = {}) => {
+    const runId = overrides.runId || 'run-stateful';
+    const command = {
+      id: `command-${runId}`, type: 'BACKUP_RUN',
+      payload: {
+        runId, taskId: task.id, task, provider: 'external-drive',
+        accountId: 'account-a', targetAccountId: 'account-a', manualTest: true,
+        encrypted: false, ...overrides,
+      },
+    };
+    await agent.processCommand(command);
+    await agent.flushOutbox();
+    return agent.state.getCommand(command.id);
+  };
+  return { ...f, double, events, control, agent, task, runCommand };
+}
+
+test('executeBackup 明文成功摘要不声称加密，加密摘要保留原文案', async (t) => {
+  // 明文批次：通用有状态插件替身完整走完 ZIP 明文备份生命周期。
+  const f = await statefulBackupFixture(t);
+  const stored = await f.runCommand();
+  assert.equal(stored.state, 'SUCCEEDED', JSON.stringify(stored.result));
+  assert.equal(stored.result.encrypted, false);
+  assert.equal(stored.result.encryption, 'none');
+  const succeeded = f.events.find((event) => event.type === 'SUCCEEDED');
+  assert.ok(succeeded, JSON.stringify(f.events.map((event) => event.type)));
+  assert.match(succeeded.payload.summary, /^1 个文件，\d+ 字节，2 个对象；一致性 BEST_EFFORT$/);
+  assert.ok(!succeeded.payload.summary.includes('加密'), '明文成功摘要不得声称加密');
+
+  // 加密批次：local-fs 固定 AES，摘要保留“加密对象”计数。
+  const g = await agentFixture(t);
+  const control = fakeControl(g);
+  const agent = new BackupAgent({ config: g.config, controlClient: control });
+  await agent.init();
+  await agent.processCommand({
+    id: 'command-summary-encrypted', type: 'BACKUP_RUN',
+    payload: { taskId: 'task-1', runId: 'run-summary-encrypted', task: g.task },
+  });
+  await agent.flushOutbox();
+  const encStored = agent.state.getCommand('command-summary-encrypted');
+  assert.equal(encStored.state, 'SUCCEEDED', JSON.stringify(encStored.result));
+  const events = control.calls.eventBatches.flatMap((batch) => batch.events);
+  const encSucceeded = events.find((event) => event.type === 'SUCCEEDED');
+  assert.ok(encSucceeded, JSON.stringify(events.map((event) => event.type)));
+  assert.match(encSucceeded.payload.summary, /^1 个文件，\d+ 字节，2 个加密对象；一致性 BEST_EFFORT$/);
+});
+
+test('内层插件重试预算耗尽后外层不再重新发起同一上传', async (t) => {
+  const f = await statefulBackupFixture(t, {
+    onLock: async () => {
+      const error = new AgentError('UPSTREAM_ERROR', '内层已耗尽自身重试预算', { retryable: true });
+      error.retryBudgetExhausted = true;
+      throw error;
+    },
+  });
+  const stored = await f.runCommand();
+  assert.equal(stored.state, 'FAILED');
+  assert.equal(stored.result.error.code, 'UPSTREAM_ERROR');
+  assert.equal(f.double.calls.acquireBackupLock, 1, '预算耗尽错误只允许一次执行尝试');
+  const retryEvents = f.events.filter((event) => event.type === 'PROGRESS'
+    && String(event.payload?.stage || '').startsWith('自动重试'));
+  assert.deepEqual(retryEvents, [], '不得输出任何自动重试进度');
+  for (const event of f.events) assert.equal(event.runId, 'run-stateful');
+});
+
+test('上传阶段抛出的预算耗尽错误在深层路径仍被拦截，不重新发起上传', async (t) => {
+  // 失败点在 finishCloudBackup 的真实上传入口（publishBackupObjects），
+ // 而不是外层锁包装：标记从最深层原样穿透到 executeBackup 的重试判定。
+  const f = await statefulBackupFixture(t, {
+    onPublishObjects: async () => {
+      const error = new AgentError('UPSTREAM_ERROR', '上传阶段已耗尽内层预算', { retryable: true });
+      error.retryBudgetExhausted = true;
+      throw error;
+    },
+  });
+  const stored = await f.runCommand();
+  assert.equal(stored.state, 'FAILED');
+  assert.equal(stored.result.error.code, 'UPSTREAM_ERROR');
+  assert.equal(f.double.calls.publishBackupObjects, 1, '上传只允许一次执行尝试');
+  assert.equal(f.double.calls.createBackupDraft, 1);
+  const retryEvents = f.events.filter((event) => event.type === 'PROGRESS'
+    && String(event.payload?.stage || '').startsWith('自动重试'));
+  assert.deepEqual(retryEvents, [], '深层预算耗尽同样不得触发运行级自动重试');
+});
+
+test('回读包装路径不丢失预算耗尽标记：透传原错误时直接失败且不重试', async (t) => {
+  // 无挂起云盘操作时 cloudReadbackError 原样透传下层错误：标记保留，
+  // executeBackup 拦截后不再重新发起上传。
+  const f = await statefulBackupFixture(t, {
+    onVerifyObject: async () => {
+      const error = new AgentError('PROVIDER_TIMEOUT', '回读超时且内层预算已耗尽', { retryable: true });
+      error.retryBudgetExhausted = true;
+      throw error;
+    },
+  });
+  const stored = await f.runCommand();
+  assert.equal(stored.state, 'FAILED');
+  assert.equal(stored.result.error.code, 'PROVIDER_TIMEOUT', '无挂起操作时不得改写为未知结果');
+  assert.equal(f.double.calls.verifyPlaintextObject, 1, '回读核验只允许一次执行尝试');
+  assert.equal(f.double.calls.publishBackupObjects, 1, '上传不得被重新发起');
+  const retryEvents = f.events.filter((event) => event.type === 'PROGRESS'
+    && String(event.payload?.stage || '').startsWith('自动重试'));
+  assert.deepEqual(retryEvents, []);
+});
+
+test('回读包装为未知结果时进入等待核查，同样不重新发起上传', async (t) => {
+  // 存在挂起云盘操作时回读错误被包装为 UNKNOWN_OUTCOME（等待类）：
+  // 即使标记在包装中丢失，等待语义本身也禁止重新提交同一上传；backup.js
+  // 的包装同时保留标记，使契约不依赖错误码分类。
+  const f = await statefulBackupFixture(t, {
+    onVerifyObject: async () => {
+      const error = new AgentError('PROVIDER_TIMEOUT', '回读超时且内层预算已耗尽', { retryable: true });
+      error.retryBudgetExhausted = true;
+      throw error;
+    },
+    draftPendingOperation: {
+      phase: 'UPLOAD_OBJECTS', operationRef: 'op-budget-wrap', planHash: 'hash-budget-wrap',
+      expiresAt: null, sideEffectState: 'EXECUTED_REPORTED_UNVERIFIED',
+    },
+  });
+  const stored = await f.runCommand();
+  assert.equal(stored.state, 'WAITING_PROVIDER', JSON.stringify(stored.result));
+  assert.equal(stored.result.error.code, 'UNKNOWN_OUTCOME', '有挂起操作时如实报告未知结果');
+  assert.equal(f.double.calls.verifyPlaintextObject, 1, '等待核查不得重新发起回读或上传');
+  assert.equal(f.double.calls.publishBackupObjects, 1, '上传不得被重新发起');
+  const retryEvents = f.events.filter((event) => event.type === 'PROGRESS'
+    && String(event.payload?.stage || '').startsWith('自动重试'));
+  assert.deepEqual(retryEvents, []);
+});
+
+test('鉴权与校验类永久错误不进入运行级自动重试', async (t) => {
+  const permanentCases = [
+    ['AUTH_REQUIRED', '会话已失效，重试同一凭据无意义'],
+    ['INVALID_CONFIG', '任务配置无效'],
+    ['CHECKSUM_MISMATCH', '对象摘要冲突'],
+  ];
+  for (const [code, message] of permanentCases) {
+    const f = await statefulBackupFixture(t, {
+      onLock: async () => { throw new AgentError(code, message, { retryable: true }); },
+    });
+    const stored = await f.runCommand({ runId: `run-permanent-${code.toLowerCase()}` });
+    assert.equal(stored.state, 'FAILED', code);
+    assert.equal(stored.result.error.code, code);
+    assert.equal(f.double.calls.acquireBackupLock, 1, `${code} 不得自动重试`);
+    const retryEvents = f.events.filter((event) => event.type === 'PROGRESS'
+      && String(event.payload?.stage || '').startsWith('自动重试'));
+    assert.deepEqual(retryEvents, [], `${code} 不得输出自动重试进度`);
+  }
+});
+
+test('总重试时限超出后停止重试并按最后一次失败如实上报', async (t) => {
+  let clock = 0;
+  const now = () => (clock += 500);
+  const f = await statefulBackupFixture(t, {
+    onLock: async () => { throw new AgentError('UPSTREAM_ERROR', '模拟持续暂态失败', { retryable: true }); },
+    now,
+    config: { backupRetryAttempts: 5, backupRetryBaseMs: 0, backupRetryTotalMs: 1000 },
+  });
+  const stored = await f.runCommand();
+  assert.equal(stored.state, 'FAILED');
+  assert.equal(stored.result.error.code, 'UPSTREAM_ERROR');
+  assert.ok(f.double.calls.acquireBackupLock >= 2, '时限生效前仍按暂态错误有限重试');
+  assert.ok(f.double.calls.acquireBackupLock < 6, '总时限必须先于次数上限停止重试');
+  const stages = f.events.map((event) => event.payload?.stage).filter((stage) => typeof stage === 'string');
+  assert.ok(stages.includes('自动重试 1/5'), '首次失败后仍进入有限退避重试');
+  assert.ok(stages.includes('自动重试时限已用尽'), '必须留下时限中止的进度证据');
+  assert.ok(!stages.includes('自动重试 5/5'), '不得耗尽全部次数预算');
+  for (const event of f.events) assert.equal(event.runId, 'run-stateful', '重试全程保留同一 runId');
+});
+
+test('退避等待期间重试窗口超限后不得再多发一次尝试', async (t) => {
+  // 进度上报与退避等待本身消耗时间（此处用可注入时钟模拟）：预检通过并
+  // 已播报重试意图后，若窗口在等待中闭合，必须在再次发起 directBackup 前
+  // 复核中止，不得多发一次上传尝试。
+  let clock = 0;
+  const now = () => (clock += 600);
+  const f = await statefulBackupFixture(t, {
+    onLock: async () => { throw new AgentError('UPSTREAM_ERROR', '模拟持续暂态失败', { retryable: true }); },
+    now,
+    config: { backupRetryAttempts: 5, backupRetryBaseMs: 0, backupRetryTotalMs: 1000 },
+  });
+  const stored = await f.runCommand();
+  assert.equal(stored.state, 'FAILED');
+  assert.equal(stored.result.error.code, 'UPSTREAM_ERROR');
+  assert.equal(f.double.calls.acquireBackupLock, 1, '等待后窗口闭合时不得再发起第二次尝试');
+  const stages = f.events.map((event) => event.payload?.stage).filter((stage) => typeof stage === 'string');
+  assert.ok(stages.includes('自动重试 1/5'), '预检通过时仍如实播报重试意图');
+  assert.ok(stages.includes('自动重试时限已用尽'), '等待后超窗必须留下时限中止证据');
+  assert.ok(!stages.includes('自动重试 2/5'), '超窗后不得再播报新的重试');
+  for (const event of f.events) assert.equal(event.runId, 'run-stateful', '重试全程保留同一 runId');
+});
+
+test('普通暂态错误按有限次数自动重试后成功，全程保留同一 runId', async (t) => {
+  let failures = 0;
+  const f = await statefulBackupFixture(t, {
+    onLock: async () => {
+      failures += 1;
+      if (failures === 1) throw new AgentError('UPSTREAM_ERROR', '首次暂态失败', { retryable: true });
+    },
+  });
+  const stored = await f.runCommand();
+  assert.equal(stored.state, 'SUCCEEDED', JSON.stringify(stored.result));
+  assert.equal(f.double.calls.acquireBackupLock, 2);
+  const stages = f.events.map((event) => event.payload?.stage).filter((stage) => typeof stage === 'string');
+  assert.deepEqual(stages.filter((stage) => stage.startsWith('自动重试')), ['自动重试 1/2']);
+  for (const event of f.events) assert.equal(event.runId, 'run-stateful', '重试全程保留同一 runId');
+  const succeeded = f.events.find((event) => event.type === 'SUCCEEDED');
+  assert.ok(succeeded);
+  assert.ok(succeeded.payload.summary.includes('2 个对象'), '重试成功后摘要仍如实表述明文对象');
+  assert.ok(!succeeded.payload.summary.includes('加密'));
+});
+
+test('等待人工确认的云盘计划不进入自动重试', async (t) => {
+  const f = await statefulBackupFixture(t, {
+    onLock: async () => {
+      throw new AgentError('PROVIDER_CONFIRMATION_REQUIRED', '等待人工确认云盘写入计划', {
+        phase: 'UPLOAD_OBJECTS', operationRef: 'op-retry-wait', planHash: 'hash-retry-wait',
+        sideEffectState: 'NOT_EXECUTED',
+      });
+    },
+  });
+  const stored = await f.runCommand();
+  assert.equal(stored.state, 'WAITING_CONFIRMATION', JSON.stringify(stored.result));
+  assert.equal(f.double.calls.acquireBackupLock, 1, '等待错误不得自动重试');
+  const stages = f.events.map((event) => event.payload?.stage).filter((stage) => typeof stage === 'string');
+  assert.ok(!stages.some((stage) => stage.startsWith('自动重试')), '等待不得触发自动重试');
 });
 
 test('长任务阻塞主循环时独立保活仍持续心跳且不并发重复上报', async (t) => {

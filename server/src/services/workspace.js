@@ -73,7 +73,7 @@ export function buildWorkspace(db, auth) {
     const provider = db.prepare('SELECT enabled FROM provider_definitions WHERE driver=?').get(account.provider)
       || db.prepare('SELECT enabled FROM provider_plugin_configs WHERE id=?').get(account.provider)
     return {
-      id: account.id, name: account.name, provider: account.provider, status: account.provider_disabled_at ? '类型已停用' : healthy ? '可用' : '授权待核查', tone: healthy && !account.provider_disabled_at ? 'success' : 'warning',
+      id: account.id, name: account.name, provider: account.provider, status: account.provider_disabled_at ? '类型已停用' : account.status === 'revoked' ? '授权已失效' : healthy ? '可用' : '授权待核查', tone: healthy && !account.provider_disabled_at ? 'success' : 'warning',
       accountStatus: account.status, providerEnabled: Boolean(provider?.enabled), authGeneration: Number(config.authGeneration || 0),
       manualOnly: false, ownerUserId: account.owner_user_id || null, profile: config.profile || null,
       authorizationId: config.currentAuthId || null,

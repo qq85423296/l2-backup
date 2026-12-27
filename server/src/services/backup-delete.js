@@ -40,7 +40,7 @@ function activeRestore(db, versionId) {
   return Boolean(db.prepare(ACTIVE_RESTORE_SQL).get(versionId))
 }
 
-function activeDeletion(db, versionId) {
+export function activeDeletion(db, versionId) {
   return db.prepare(`SELECT r.id FROM backup_delete_requests r JOIN commands c ON c.id=r.command_id
     WHERE r.version_id=? AND r.status='PENDING' AND c.status IN ('PENDING','DELIVERED','ACCEPTED')`).get(versionId)
 }
@@ -286,13 +286,25 @@ export function enqueueTaskRetentionCleanup(db, taskId, _requestId, options = {}
   const retention = taskRetention(task)
   const versions = db.prepare(`SELECT * FROM backup_sets WHERE task_id=? AND deleted_at IS NULL
     ORDER BY created_at DESC,id DESC`).all(task.id)
+  // 未决删除（在途 PENDING 或结果 UNKNOWN）一次查询取全：这些批次可能实际
+  // 已被云端删除，既不重复自动发删除命令，也不得计入可用保留份数——否则
+  // 会把本应受 keepLast 保护的有效版本挤出窗口而额外误删。
+  const unresolvedIds = new Set(db.prepare(`SELECT DISTINCT r.version_id FROM backup_delete_requests r
+    JOIN backup_sets v ON v.id=r.version_id WHERE v.task_id=? AND r.status IN ('PENDING','UNKNOWN')`)
+    .all(task.id).map(row => row.version_id))
+  // 保留名额只在“有效可用”版本序列上计数：无效时间与未决删除不占名额。
+  // 锁定（完好）、在途下载、明确失败（FAILED，确定还在）仍按既有份数规则占名额。
+  const usable = []
+  for (const version of versions) {
+    const createdAt = Date.parse(version.created_at)
+    if (!Number.isFinite(createdAt) || unresolvedIds.has(version.id)) continue
+    usable.push({ version, createdAt })
+  }
   const cutoff = Date.now() - retention.minDays * 86400000
   let enqueued = 0
-  for (const [index, version] of versions.entries()) {
-    if (index < retention.keepLast || Date.parse(version.created_at) >= cutoff || (retention.protectLatest && index === 0)) continue
+  for (const [index, { version, createdAt }] of usable.entries()) {
+    if (index < retention.keepLast || createdAt >= cutoff || (retention.protectLatest && index === 0)) continue
     if (version.id === options.protectVersionId || version.locked || activeRestore(db, version.id)) continue
-    const pending = db.prepare("SELECT 1 AS ok FROM backup_delete_requests WHERE version_id=? AND status='PENDING'").get(version.id)
-    if (pending) continue
     const account = db.prepare('SELECT * FROM storage_accounts WHERE id=?').get(version.target_account_id)
     if (!account || account.deleted_at) continue
     enqueueBackupVersionDeletion(db, account, version, null, 'retention')

@@ -761,7 +761,7 @@ async function cloudReadbackError(provider, runId, error) {
   const draft = await provider.loadBackupDraft(runId).catch(() => null);
   const pending = draft?.pendingOperation;
   if (!pending) return error;
-  return new AgentError('UNKNOWN_OUTCOME', '云端写入已报告，但完整回读尚未确定；保留原操作等待核查', {
+  const wrapped = new AgentError('UNKNOWN_OUTCOME', '云端写入已报告，但完整回读尚未确定；保留原操作等待核查', {
     phase: pending.phase,
     runId,
     operationRef: pending.operationRef,
@@ -770,6 +770,11 @@ async function cloudReadbackError(provider, runId, error) {
     sideEffectState: `${pending.phase}_REPORTED_UNVERIFIED`,
     cause: error,
   });
+  // 内层已耗尽自身重试预算的标记必须穿越本包装：UNKNOWN_OUTCOME 本身
+  // 属等待类不会被外层重试，但保留标记使“不得重新发起同一次上传”的
+  // 契约不依赖错误码分类而始终成立。
+  if (error?.retryBudgetExhausted === true) wrapped.retryBudgetExhausted = true;
+  return wrapped;
 }
 
 async function finishCloudBackup({ provider, masterKey, draft, confirmPlan, afterCommit, onProgress, replanExpired = false, operationContext = null }) {

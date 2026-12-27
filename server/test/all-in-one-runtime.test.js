@@ -5,7 +5,7 @@ import os from 'node:os'
 import {
   chmod, copyFile, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile,
 } from 'node:fs/promises'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
@@ -27,7 +27,7 @@ const RUNTIME = Object.freeze({
   BOOTSTRAP_AGENT_TOKEN: TOKEN,
 })
 const HOST_ENVIRONMENT_NAMES = Object.freeze([
-  'APP_ROOT', 'PORT', 'PLUGIN_TRUSTED_PUBLIC_KEYS', 'AGENT_DOWNLOAD_ROOT',
+  'APP_ROOT', 'PORT', 'PLUGIN_TRUSTED_PUBLIC_KEYS', 'AGENT_DOWNLOAD_ROOT', 'AGENT_PROVIDER',
   'UPDATE_FEED_URL', 'UPDATE_TRUSTED_FEEDS', 'UPDATE_TRUSTED_ORIGINS',
   'UPDATE_PUBLIC_KEY', 'UPDATE_INSTALL_MODE', 'UPDATE_HOST_REQUEST_DIR',
   'UPDATE_STATE_DIR', 'UPDATE_HEALTH_TIMEOUT_MS', 'UPDATE_HEALTH_INTERVAL_MS',
@@ -200,4 +200,147 @@ test('all-in-one directory preparation rejects a symlinked downloads directory',
 
   await assert.rejects(() => launcher._prepareDirectoriesForTest(), /数据目录不得是符号链接/)
   assert.deepEqual(await readdir(outside), [])
+})
+
+// Copy the launcher entry with its own relative script imports (dependency
+// following keeps the fixture tree minimal and vendor-neutral).
+async function copyLauncherWithImports(base) {
+  const scriptsSource = path.resolve(TEST_DIR, '../../scripts')
+  const destination = path.join(base, 'scripts')
+  await mkdir(destination, { recursive: true })
+  const queue = ['all-in-one.mjs']
+  const copied = new Set()
+  while (queue.length) {
+    const name = queue.shift()
+    if (!name || copied.has(name)) continue
+    copied.add(name)
+    const file = path.join(scriptsSource, name)
+    await copyFile(file, path.join(destination, name))
+    const text = await readFile(file, 'utf8')
+    for (const match of text.matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)) queue.push(match[1])
+  }
+}
+
+async function launcherChildStubs(base) {
+  await mkdir(path.join(base, 'server', 'src'), { recursive: true })
+  await mkdir(path.join(base, 'agent', 'src'), { recursive: true })
+  await writeFile(path.join(base, 'server', 'src', 'index.js'),
+    "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000)\n")
+  await writeFile(path.join(base, 'agent', 'src', 'index.js'),
+    "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000)\n")
+}
+
+test('agent provider resolution defaults local-first and never downgrades an explicit host provider', async t => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'l2-provider-resolution-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const pluginRoot = path.join(base, 'data', 'plugins', 'sample-plugin')
+  const launcher = await loadLauncher(t, base)
+  const writePointer = async value => {
+    await mkdir(pluginRoot, { recursive: true })
+    await writeFile(path.join(pluginRoot, 'current.json'), value)
+  }
+  const DETECTED = Object.freeze({ authKey: 'a'.repeat(32), dataKey: 'd'.repeat(16) })
+  const resolve = options => launcher.resolveAgentProvider(DETECTED, { pluginDir: path.join(base, 'data', 'plugins'), ...options })
+
+  // 未探测到云盘客户端：默认本地优先。
+  assert.equal(await launcher.resolveAgentProvider(null, { pluginDir: path.join(base, 'data', 'plugins') }), 'local-fs')
+  // 探测到客户端但插件缺失：不得切换到缺失插件导致默认启动失败。
+  assert.equal(await resolve({ cloudProviderId: 'sample-plugin' }), 'local-fs')
+  // 指针缺失、格式错误或不匹配均不触发自动选择（与 Agent 注册表同口径）：
+  // 空对象、非布尔 enabled/runtimeEnabled、id 不匹配一律回退本地默认。
+  for (const malformed of [
+    '{}',
+    '{broken',
+    '[]',
+    JSON.stringify({ id: 'sample-plugin' }),
+    JSON.stringify({ enabled: 'yes' }),
+    JSON.stringify({ enabled: true, runtimeEnabled: 'true' }),
+    JSON.stringify({ enabled: true, id: 'other-plugin' }),
+  ]) {
+    await writePointer(malformed)
+    assert.equal(await resolve({ cloudProviderId: 'sample-plugin' }), 'local-fs', malformed)
+  }
+  // 插件已安装且运行可加载（指针 id 匹配）：自动选择该插件。
+  await writePointer(JSON.stringify({ id: 'sample-plugin', enabled: true, runtimeEnabled: true }))
+  assert.equal(await resolve({ cloudProviderId: 'sample-plugin' }), 'sample-plugin')
+  // runtimeEnabled 为 null 时视为未声明，回退 enabled。
+  await writePointer(JSON.stringify({ id: 'sample-plugin', enabled: true, runtimeEnabled: null }))
+  assert.equal(await resolve({ cloudProviderId: 'sample-plugin' }), 'sample-plugin')
+  // 管理停用但显式运行可加载（runtimeEnabled=true，服务既有账号的在途操作）：仍可选。
+  await writePointer(JSON.stringify({ enabled: false, runtimeEnabled: true }))
+  assert.equal(await resolve({ cloudProviderId: 'sample-plugin' }), 'sample-plugin')
+  // runtimeEnabled 缺省回退 enabled：管理停用即运行不可加载，退回本地默认。
+  await writePointer(JSON.stringify({ enabled: false }))
+  assert.equal(await resolve({ cloudProviderId: 'sample-plugin' }), 'local-fs')
+  // invalidateExisting 置 runtimeEnabled=false：退回本地默认。
+  await writePointer(JSON.stringify({ enabled: false, runtimeEnabled: false }))
+  assert.equal(await resolve({ cloudProviderId: 'sample-plugin' }), 'local-fs')
+  // 指针损坏或非对象：fail closed，保持本地默认。
+  await writePointer('{broken')
+  assert.equal(await resolve({ cloudProviderId: 'sample-plugin' }), 'local-fs')
+  await writePointer('[]')
+  assert.equal(await resolve({ cloudProviderId: 'sample-plugin' }), 'local-fs')
+  // 宿主显式配置原样透传，绝不无声切回本地；显式优先于自动探测。
+  assert.equal(await resolve({ explicitProvider: 'explicit-plugin' }), 'explicit-plugin')
+  assert.equal(await launcher.resolveAgentProvider(null, { pluginDir: path.join(base, 'data', 'plugins'), explicitProvider: 'explicit-plugin' }), 'explicit-plugin')
+})
+
+test('explicit agent provider is forwarded to the agent child only', async t => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'l2-provider-env-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const launcher = await loadLauncher(t, base)
+  const agent = launcher.childEnvironment('agent', RUNTIME)
+  const explicit = launcher.childEnvironment('agent', RUNTIME, null, { agentProvider: 'explicit-plugin' })
+  assert.equal(agent.AGENT_PROVIDER, 'local-fs')
+  assert.equal(explicit.AGENT_PROVIDER, 'explicit-plugin')
+  const server = launcher.childEnvironment('server', RUNTIME, null, { agentProvider: 'explicit-plugin' })
+  assert.equal(Object.hasOwn(server, 'AGENT_PROVIDER'), false)
+})
+
+test('host-configured agent provider reaches the agent child verbatim and shutdown stays clean', async t => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'l2-provider-passthrough-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  await copyFile(path.resolve(TEST_DIR, '../../start'), path.join(base, 'start'))
+  await copyLauncherWithImports(base)
+  await launcherChildStubs(base)
+  const agentEntry = path.join(base, 'agent', 'src', 'index.js')
+  await writeFile(agentEntry, "process.stderr.write(`AGENT_PROVIDER=${process.env.AGENT_PROVIDER}\\n`); process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000)\n")
+  const child = spawn(process.execPath, ['start'], {
+    cwd: base,
+    env: { ...process.env, APP_ROOT: '', AGENT_PROVIDER: 'sample-plugin' },
+  })
+  t.after(() => { child.kill('SIGKILL') })
+  let output = ''
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += String(chunk) })
+  const deadline = Date.now() + 20_000
+  while (!output.includes('AGENT_PROVIDER=sample-plugin') && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.match(output, /AGENT_PROVIDER=sample-plugin/, 'Agent 子进程必须收到原样透传的显式 Provider 配置')
+  child.kill('SIGTERM')
+  const exit = await new Promise(resolve => {
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ code: null, signal: 'TIMEOUT' }) }, 30_000)
+    child.once('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal }) })
+  })
+  assert.equal(exit.code, 0, `一体机应干净退出：${JSON.stringify(exit)}\n${output}`)
+  assert.match(output, /\[all-in-one\] 收到 SIGTERM/)
+})
+
+test('failing child stops the launcher with a non-zero exit and exit-code diagnostics', async t => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'l2-child-exit-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  await copyFile(path.resolve(TEST_DIR, '../../start'), path.join(base, 'start'))
+  await copyLauncherWithImports(base)
+  await launcherChildStubs(base)
+  await writeFile(path.join(base, 'server', 'src', 'index.js'), 'process.exitCode = 7\n')
+  const result = await new Promise(resolve => {
+    execFile(process.execPath, ['start'], {
+      cwd: base, timeout: 60_000, env: { ...process.env, APP_ROOT: '', AGENT_PROVIDER: '' },
+    }, (error, stdout, stderr) => {
+      resolve({ code: error ? (error.code ?? 1) : 0, stderr: String(stderr) })
+    })
+  })
+  assert.equal(result.code, 1, `子进程失败时一体机必须以非零码退出\n${result.stderr}`)
+  assert.match(result.stderr, /\[all-in-one\] server 子进程意外退出 \(code=7\)/)
+  assert.match(result.stderr, /\[all-in-one\] 一体机已停止：server 子进程退出（code=7）/)
 })

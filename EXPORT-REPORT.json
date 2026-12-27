@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-26T16:44:05.318Z",
+  "generatedAt": "2026-12-27T04:53:39.001Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "844cc90545a3449cadf49b7655dc8e529c1b0b579144c21e23b37f94194c4b42"
+      "sha256": "d1f08a5047be7c119642f0c2c9d3f955aabffddf06d2ddb82fc5dcd507df668c"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "dbcb1517ad452c6b5602785f7f07c84a5f62dc778f3ca53dc3b58e76b96a3c06"
+      "sha256": "dc4ff51683fc3827a7fdb58d7aa254f53b831b89e2a81efdace2843def422504"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -482,12 +482,12 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "27a90f5aa902cf5d2af07e6c56708c1b2974205f013c333147b9b804330251aa"
+      "sha256": "4c26d896c9510eb0740ae863504e0c48f4d72e99a50d65c5fedd45776ae59dbd"
     },
     {
       "path": "agent/src/agent.js",
-      "bytes": 177267,
-      "sha256": "014194711bbfada3f09fb35f4462dc36011be5d104b440f524bd85e20eb8ad0d"
+      "bytes": 184322,
+      "sha256": "17c081ff4953fc31c5d1c83dbc3a3c32681da2da430bdeba16ea07e24fa6aa90"
     },
     {
       "path": "agent/src/backup-zip.js",
@@ -496,8 +496,8 @@
     },
     {
       "path": "agent/src/backup.js",
-      "bytes": 67949,
-      "sha256": "43c3e185f40b516803054bac3a202fed027f31bf396b8ee9334a9cc7504dc342"
+      "bytes": 68307,
+      "sha256": "2b347293348bb24c541fa63c337e93c508a6a097fb34ffb2363126643aee05cb"
     },
     {
       "path": "agent/src/capacity.js",
@@ -506,8 +506,8 @@
     },
     {
       "path": "agent/src/config.js",
-      "bytes": 15962,
-      "sha256": "288db14843f0d4aabbd975d06047048a059b9a5d9e734af53b93fa2a12362e40"
+      "bytes": 16757,
+      "sha256": "9d04ba4f7cba7ad8b362e178ec19149eac17a84eaf66df9d7199a457dd34ce3b"
     },
     {
       "path": "agent/src/control-client.js",
@@ -636,8 +636,8 @@
     },
     {
       "path": "agent/test/agent.test.js",
-      "bytes": 73557,
-      "sha256": "fc17ecfdf508f41ae6761a861dbb6b67339367f29be915088a9a87fa77289e8d"
+      "bytes": 93379,
+      "sha256": "3961ff47257b2d35b31550aef08ba71f2552e316379e479ba03bea705e613752"
     },
     {
       "path": "agent/test/backup-zip.test.js",
@@ -726,8 +726,8 @@
     },
     {
       "path": "scripts/all-in-one.mjs",
-      "bytes": 12528,
-      "sha256": "6a07c62ed78263bef493d4cb85d64db63f67fc2fbe980f4d226d7739e24c0268"
+      "bytes": 15605,
+      "sha256": "0a5567a6c1ee3631b7c498a42abf8955c5c4c37b705eb77e21f7a9e73a147367"
     },
     {
       "path": "scripts/apply-core-update.mjs",
@@ -757,7 +757,7 @@
     {
       "path": "server/package.json",
       "bytes": 1758,
-      "sha256": "f6ff88fb73610bfc41398745aea2732bb9131b4a2ad983cd38a92ffa030580cf"
+      "sha256": "7136017779b6947e30ee78013189a9d7ee79f6ccf405c8c38fdc951f2e588de5"
     },
     {
       "path": "server/src/app.js",
@@ -851,8 +851,8 @@
     },
     {
       "path": "server/src/services/admin-pages.js",
-      "bytes": 52391,
-      "sha256": "70182851ed7376739b0a1c6920bd94505c637113b09d6ed8ef4fee33e58c85c4"
+      "bytes": 52897,
+      "sha256": "4620242f7c92fc7e936faeb8213dec7e4b08a7030d29120ecc46aa45a21c712e"
     },
     {
       "path": "server/src/services/admin.js",
@@ -881,8 +881,8 @@
     },
     {
       "path": "server/src/services/backup-delete.js",
-      "bytes": 17097,
-      "sha256": "f050b88082295a57f9a18383fa3d9b6d74481667374082c0015909889118baaa"
+      "bytes": 17936,
+      "sha256": "be1ed0f7dbcc18de1a4ef045b3b2bb26b8bf265ea011ad666eaebd5bcd1faede"
     },
     {
       "path": "server/src/services/cloud-workspace.js",
@@ -891,8 +891,8 @@
     },
     {
       "path": "server/src/services/control.js",
-      "bytes": 58841,
-      "sha256": "96943cda9f2cf0b2f3ca87f8ef0c6ad06a93ac1fc546169bf8975423da6fad52"
+      "bytes": 60219,
+      "sha256": "cf51199be4ad7ecc5532c166ed8c6e7766b997a13f9229a60532d65610cc07aa"
     },
     {
       "path": "server/src/services/direct-storage-auth.js",
@@ -1021,8 +1021,8 @@
     },
     {
       "path": "server/src/services/storage-common.js",
-      "bytes": 21260,
-      "sha256": "0dac6dd81653b7c534faca537375bb849ca05ca7988af75435831a582978622f"
+      "bytes": 23143,
+      "sha256": "f53b08b8796f3c39a6d02bc39745ff2779dc5b7a330fe8989ac2a573d925f0a1"
     },
     {
       "path": "server/src/services/storage-delete.js",
@@ -1081,8 +1081,8 @@
     },
     {
       "path": "server/src/services/workspace.js",
-      "bytes": 17543,
-      "sha256": "44aca630d184d0489ad33a2ea89ae06a28545604ccd4881e9f36ba4bc22d62cd"
+      "bytes": 17774,
+      "sha256": "48b5f36b8893b901b1770c272c3ce19326246f25b4bf4984b2c5a22cb01ba23b"
     },
     {
       "path": "server/src/static.js",
@@ -1101,8 +1101,8 @@
     },
     {
       "path": "server/test/all-in-one-runtime.test.js",
-      "bytes": 9379,
-      "sha256": "146d9740637ba0b356cc7eebb12d9db7cf8f2bd2d607562991c9e20281f64ab4"
+      "bytes": 17806,
+      "sha256": "7d0e3fe1271abcdd11b487a624539499184b833347c5aa177c8965a008906a61"
     },
     {
       "path": "server/test/auth.test.js",
@@ -1256,8 +1256,8 @@
     },
     {
       "path": "server/test/tasks-agent.test.js",
-      "bytes": 47383,
-      "sha256": "93149f9eed1106541cf0daba06106d466f8f51f64ba579c3072687c6aa8bec0c"
+      "bytes": 74919,
+      "sha256": "e3b3af4890c8abfe43b0fa612fe32f5dc807c725afb18c0e4c45cbc6d2f9fb3f"
     },
     {
       "path": "server/test/update-live-restart.test.js",
@@ -1303,8 +1303,8 @@
   "publicAdapters": [
     {
       "path": "agent/src/config.js",
-      "originalSha256": "288db14843f0d4aabbd975d06047048a059b9a5d9e734af53b93fa2a12362e40",
-      "adaptedSha256": "8c49815efa1fde59d2113f786e17d6bc3f9cc4fea1d79b69bc190a4ef735646d",
+      "originalSha256": "9d04ba4f7cba7ad8b362e178ec19149eac17a84eaf66df9d7199a457dd34ce3b",
+      "adaptedSha256": "0b23350450988f1d5cbcb6a32276f05ca23c3232d8f73a6b8dcba50e1ff8b59d",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1321,8 +1321,8 @@
     },
     {
       "path": "server/src/services/workspace.js",
-      "originalSha256": "44aca630d184d0489ad33a2ea89ae06a28545604ccd4881e9f36ba4bc22d62cd",
-      "adaptedSha256": "276923e442a609d86cf34f900f8eb7dd48f3ac34f4268e78af6b9d05bc92553b",
+      "originalSha256": "48b5f36b8893b901b1770c272c3ce19326246f25b4bf4984b2c5a22cb01ba23b",
+      "adaptedSha256": "6c9629bdc85ba007a6c04230d5b999a68b999d98aeff0b2b287c9197bf315325",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1339,7 +1339,7 @@
     },
     {
       "path": "server/src/services/storage-common.js",
-      "originalSha256": "0dac6dd81653b7c534faca537375bb849ca05ca7988af75435831a582978622f",
+      "originalSha256": "f53b08b8796f3c39a6d02bc39745ff2779dc5b7a330fe8989ac2a573d925f0a1",
       "adaptedSha256": "ce4ef41cc5f8496a665e41b92d92dee7f95ac3069941f045d0a216ded1223745",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
@@ -1423,14 +1423,14 @@
     },
     {
       "path": "server/src/services/control.js",
-      "originalSha256": "96943cda9f2cf0b2f3ca87f8ef0c6ad06a93ac1fc546169bf8975423da6fad52",
-      "adaptedSha256": "5cd81b43ffe3a284456f2bd690c130db210471385b3a1f04f08f37f429c1d3e1",
+      "originalSha256": "cf51199be4ad7ecc5532c166ed8c6e7766b997a13f9229a60532d65610cc07aa",
+      "adaptedSha256": "54d2ce58d0104b2a7c724de9b9750b165d44e2923bcdee42f39afff01f0eeb2e",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
       "path": "server/src/services/backup-delete.js",
-      "originalSha256": "f050b88082295a57f9a18383fa3d9b6d74481667374082c0015909889118baaa",
-      "adaptedSha256": "d9acf9497421eac52a05c32ff5eb50ec5130768327d5e06dc932079a379a7ba7",
+      "originalSha256": "be1ed0f7dbcc18de1a4ef045b3b2bb26b8bf265ea011ad666eaebd5bcd1faede",
+      "adaptedSha256": "0cc901dc2003b5f80e65f06006186c1b5c6be96560029a9e07000f422a3e369f",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1453,7 +1453,7 @@
     },
     {
       "path": "server/src/services/admin-pages.js",
-      "originalSha256": "70182851ed7376739b0a1c6920bd94505c637113b09d6ed8ef4fee33e58c85c4",
+      "originalSha256": "4620242f7c92fc7e936faeb8213dec7e4b08a7030d29120ecc46aa45a21c712e",
       "adaptedSha256": "095ac02bd00418cfaf0b08442f101a7dd67769d890a637844fd50ce5b5d1c052",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
@@ -1465,8 +1465,8 @@
     },
     {
       "path": "scripts/all-in-one.mjs",
-      "originalSha256": "6a07c62ed78263bef493d4cb85d64db63f67fc2fbe980f4d226d7739e24c0268",
-      "adaptedSha256": "ca81dc2e2a85e2eec1c7ae342918817c656840d17f5de59fed1049e5b3d2790d",
+      "originalSha256": "0a5567a6c1ee3631b7c498a42abf8955c5c4c37b705eb77e21f7a9e73a147367",
+      "adaptedSha256": "9f8b923f00c671402fac25935e3c020837ceea87e0bee450118b2b59e8d57501",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     }
   ],
@@ -1503,16 +1503,16 @@
     }
   },
   "excludedFromPublic": {
-    "count": 925,
+    "count": 929,
     "reasons": {
-      "not-in-strict-export-allowlists": 471,
+      "not-in-strict-export-allowlists": 475,
       "private-provider-protocol-test-or-doc-snapshot": 452,
       "sensitive-file-denied": 2
     }
   },
   "publicUnresolvedImports": [],
   "privateUnresolvedImports": {
-    "count": 392
+    "count": 401
   },
   "verification": {
     "publicUnresolvedImports": 0,

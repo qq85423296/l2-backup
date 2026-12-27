@@ -59,6 +59,10 @@ const DEFAULT_INCLUDE = ['**/*'];
 const DEFAULT_WATCH_DEBOUNCE_MS = 1000;
 const MAX_STABLE_WINDOW_MS = 86_400_000;
 const MAX_WATCH_DEBOUNCE_MS = 3_600_000;
+// 运行级自动重试总时限默认 30 分钟：从第一次可重试失败起累计已耗时与计划
+// 退避；只约束重试窗口，不中断进行中的长文件操作。可用
+// AGENT_BACKUP_RETRY_TOTAL_MS=0 显式关闭（次数与退避仍有限）。
+export const DEFAULT_BACKUP_RETRY_TOTAL_MS = 30 * 60_000;
 
 function normalizePatterns(value, fallback, name) {
   const patterns = value === undefined ? fallback : value;
@@ -292,6 +296,8 @@ export function loadAgentConfig(env = process.env, { pluginRegistry } = {}) {
       ? 2 : Number(env.AGENT_BACKUP_RETRY_ATTEMPTS),
     backupRetryBaseMs: env.AGENT_BACKUP_RETRY_BASE_MS === undefined || env.AGENT_BACKUP_RETRY_BASE_MS === ''
       ? 30_000 : Number(env.AGENT_BACKUP_RETRY_BASE_MS),
+    backupRetryTotalMs: env.AGENT_BACKUP_RETRY_TOTAL_MS === undefined || env.AGENT_BACKUP_RETRY_TOTAL_MS === ''
+      ? DEFAULT_BACKUP_RETRY_TOTAL_MS : Number(env.AGENT_BACKUP_RETRY_TOTAL_MS),
   };
   for (const key of ['stateDir', 'restoreRoot']) {
     if (!path.isAbsolute(config[key])) throw new AgentError('INVALID_CONFIG', `${key} 必须是绝对路径`);
@@ -315,6 +321,9 @@ export function loadAgentConfig(env = process.env, { pluginRegistry } = {}) {
   }
   if (!Number.isFinite(config.backupRetryBaseMs) || config.backupRetryBaseMs < 0 || config.backupRetryBaseMs > 600_000) {
     throw new AgentError('INVALID_CONFIG', 'AGENT_BACKUP_RETRY_BASE_MS 必须在 0..600000 毫秒之间');
+  }
+  if (!Number.isSafeInteger(config.backupRetryTotalMs) || config.backupRetryTotalMs < 0 || config.backupRetryTotalMs > 86_400_000) {
+    throw new AgentError('INVALID_CONFIG', 'AGENT_BACKUP_RETRY_TOTAL_MS 必须在 0..86400000 毫秒之间（0 表示关闭总时限）');
   }
   return config;
 }

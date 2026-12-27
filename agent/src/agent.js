@@ -26,7 +26,7 @@ import { assertNoSymlinkComponents, assertRelativePath, canonicalSource, canonic
 import { assertDirectoryCapacity } from './capacity.js';
 import { encryptionContext, unwrapDataKey } from './crypto.js';
 import { atomicWriteFile, copyFileVerified, hashFile, pathLstat, sleep, writeJsonAtomic } from './fs-utils.js';
-import { normalizeFilters, readDirectPluginOptions } from './config.js';
+import { DEFAULT_BACKUP_RETRY_TOTAL_MS, normalizeFilters, readDirectPluginOptions } from './config.js';
 import { providerSupports, supportsProviderCapability } from './provider-capabilities.js';
 import { createResourceMetricsSampler, detectContainerEnvironment, normalizeHeartbeatMetrics } from './metrics.js';
 import { completeManualUpload, prepareManualUpload } from './manual-upload.js';
@@ -172,6 +172,45 @@ function isProviderWait(error) {
   return ['PROVIDER_CONFIRMATION_REQUIRED', 'PROVIDER_PLAN_EXPIRED', 'PROVIDER_OPERATION_RUNNING', 'UNKNOWN_OUTCOME', 'PROVIDER_PARTIAL', 'CONFIRMATION_TOKEN_LOST'].includes(error?.code);
 }
 
+/**
+ * 运行级自动重试的不可重试错误码：鉴权/凭据/绑定、配置与命令契约、
+ * 摘要与身份冲突、路径安全边界和限额类失败与暂态无关。即使内层插件
+ * 误把这类错误标记为 retryable，外层也不得重新发起同一次备份运行。
+ */
+const NON_RETRYABLE_RUN_ERROR_CODES = new Set([
+  // 鉴权、凭据与绑定身份
+  'AUTH_REQUIRED', 'AUTH_EXPIRED', 'AUTH_SESSION_INVALID', 'PROVIDER_AUTH_REQUIRED',
+  'CREDENTIAL_INVALID', 'ACCOUNT_CONFIG_MISMATCH', 'PROVIDER_PROFILE_MISMATCH', 'PROVIDER_MISMATCH',
+  'IDENTITY_MISMATCH', 'INVALID_IDENTITY', 'INVALID_MASTER_KEY', 'KEY_UNWRAP_FAILED',
+  // 配置、命令与格式契约
+  'INVALID_CONFIG', 'INVALID_COMMAND', 'INVALID_FORMAT', 'INVALID_VERSION_ID',
+  'CAPABILITY_UNAVAILABLE', 'PROVIDER_DISABLED', 'LIMIT_EXCEEDED', 'CAPACITY_EXCEEDED',
+  // 摘要、身份与路径冲突（校验类）
+  'CHECKSUM_MISMATCH', 'CHECKSUM_INVALID', 'OBJECT_DECODE_FAILED', 'RUN_ID_CONFLICT',
+  'ENCRYPTION_MODE_MISMATCH', 'OBJECT_CONFLICT', 'OBJECT_NAME_CONFLICT', 'PATH_CONFLICT',
+  'UNSAFE_PATH', 'SYMLINK_NOT_ALLOWED', 'SOURCE_OUTSIDE_WHITELIST', 'UNSAFE_SOURCE_ROOT',
+  'UNSAFE_SOURCE_OVERLAP', 'PATH_FORBIDDEN', 'TARGET_FORBIDDEN', 'SOURCE_CHANGED',
+  'TARGET_EXISTS', 'ALREADY_RUNNING', 'NO_ELIGIBLE_FILES',
+]);
+
+/**
+ * 运行成功摘要：对象计数按实际加密模式表述。明文批次不得声称加密，
+ * 加密批次保留“加密对象”字样；过滤与跳过统计如实附加，不输出内部数据。
+ */
+export function backupRunSuccessSummary(summary, encrypted) {
+  const objectLabel = encrypted === false ? '个对象' : '个加密对象';
+  const filterStats = summary.filterStats || {};
+  const excludedFiles = (filterStats.excludedIncludeCount || 0) + (filterStats.excludedExcludeCount || 0);
+  const excludedDirectories = filterStats.excludedDirectoryCount || 0;
+  return `${summary.fileCount} 个文件，${summary.sizeBytes} 字节，${summary.objectCount} ${objectLabel}；一致性 ${summary.consistency}`
+    + (excludedFiles + excludedDirectories > 0
+      ? `；过滤排除 ${excludedFiles} 个文件、${excludedDirectories} 个目录` : '')
+    + (filterStats.oversizedFileCount > 0
+      ? `；跳过 ${filterStats.oversizedFileCount} 个超限文件（${filterStats.oversizedBytes} 字节）` : '')
+    + (filterStats.unstableFileCount > 0
+      ? `；跳过 ${filterStats.unstableFileCount} 个未稳定文件` : '');
+}
+
 function isPermanentAckError(error) {
   const code = String(error?.code || '');
   return code === 'COMMAND_NOT_FOUND'
@@ -292,6 +331,35 @@ function requiredCommandText(value, name, maximum = 200) {
     throw new AgentError('INVALID_COMMAND', `${name} 缺失或格式无效`);
   }
   return value;
+}
+
+function optionalCommandText(value, name, maximum = 128) {
+  if (value === undefined || value === null || value === '') return null;
+  return requiredCommandText(value, name, maximum);
+}
+
+/**
+ * 只下载恢复的批次身份：versionId 与 runId 同时声明时必须一致（中心终态
+ * 元数据同样要求 runId === versionId），矛盾命令直接拒绝，不得静默取其
+ * 一；仅声明其一时互为同义，兼容旧批次命令。相对目录只允许缺省或合法
+ * 相对字符串：数字、布尔、对象（含 null）等非法类型不得按空串静默处理
+ * ——那会在打开任何目标前就选错目录，必须直接拒绝；合法字符串也不回退
+ * 当前任务配置，避免任务改目录后误读旧批次位置。返回值原样传给有状态
+ * 插件，不展开任意用户 payload。
+ */
+function restoreDownloadIdentity(payload = {}) {
+  const declaredVersionId = optionalCommandText(payload.versionId, 'versionId');
+  const declaredRunId = optionalCommandText(payload.runId, 'runId');
+  if (declaredVersionId !== null && declaredRunId !== null && declaredVersionId !== declaredRunId) {
+    throw new AgentError('INVALID_COMMAND', 'versionId 与 runId 身份矛盾，拒绝执行仅下载恢复');
+  }
+  const versionId = declaredVersionId ?? declaredRunId;
+  if (versionId === null) throw new AgentError('INVALID_COMMAND', 'versionId 缺失或格式无效');
+  if (payload.subdirectory !== undefined && typeof payload.subdirectory !== 'string') {
+    throw new AgentError('INVALID_COMMAND', 'subdirectory 必须是字符串或缺省，拒绝执行仅下载恢复');
+  }
+  const subdirectory = safeSourceRelative(payload.subdirectory ?? '');
+  return { versionId, runId: declaredRunId ?? versionId, subdirectory };
 }
 
 function optionalAuthGeneration(config) {
@@ -1307,15 +1375,40 @@ export class BackupAgent {
         && this.config.backupRetryAttempts >= 0 ? this.config.backupRetryAttempts : 0;
       const retryBaseMs = Number.isFinite(this.config.backupRetryBaseMs)
         && this.config.backupRetryBaseMs >= 0 ? this.config.backupRetryBaseMs : 0;
+      // 总重试时限：从第一次可重试失败起累计已耗时与计划退避，只在两次
+      // 尝试之间判定，进行中的长文件操作不会被强行中断；0 为显式关闭。
+      const retryTotalMs = Number.isSafeInteger(this.config.backupRetryTotalMs)
+        ? Math.max(0, this.config.backupRetryTotalMs) : DEFAULT_BACKUP_RETRY_TOTAL_MS;
+      const retryClock = () => {
+        const value = Number(this.now());
+        return Number.isFinite(value) ? value : 0;
+      };
       const maxAttempts = 1 + retryBudget;
       let result;
+      let retryWindowStartMs = null;
       for (let attempt = 1; ; attempt += 1) {
         try {
           result = await directBackup(backupRequest);
           break;
         } catch (error) {
-          if (isProviderWait(error) || error?.retryable !== true || attempt >= maxAttempts) throw error;
+          // 不重试：等待类（人工确认/核查原操作）、不可重试错误、内层插件
+          // 已耗尽自身重试预算（retryBudgetExhausted=true，内层约定外层
+          // 不得重新发起同一次上传）或达到次数上限。
+          if (isProviderWait(error) || error?.retryable !== true
+            || error?.retryBudgetExhausted === true
+            || NON_RETRYABLE_RUN_ERROR_CODES.has(String(error?.code || ''))
+            || attempt >= maxAttempts) throw error;
+          if (retryWindowStartMs === null) retryWindowStartMs = retryClock();
           const delayMs = Math.min(300_000, retryBaseMs * (2 ** (attempt - 1)));
+          if (retryTotalMs > 0 && retryClock() - retryWindowStartMs + delayMs > retryTotalMs) {
+            await this.reportRunProgress(
+              runId,
+              '自动重试时限已用尽',
+              `重试窗口累计超过总时限 ${Math.round(retryTotalMs / 1000)} 秒，停止重试并按最后一次失败如实上报`,
+              { attempt, maxAttempts, retryTotalMs, error: publicError(error).code },
+            );
+            throw error;
+          }
           await this.reportRunProgress(
             runId,
             `自动重试 ${attempt}/${maxAttempts - 1}`,
@@ -1323,6 +1416,17 @@ export class BackupAgent {
             { attempt: attempt + 1, maxAttempts, error: publicError(error).code },
           );
           if (delayMs > 0) await sleep(delayMs);
+          // 复核：进度上报与退避等待本身也消耗时间，窗口可能已经超限；
+          // 超窗后不得再多发一次尝试，进行中的长文件操作不受影响。
+          if (retryTotalMs > 0 && retryClock() - retryWindowStartMs > retryTotalMs) {
+            await this.reportRunProgress(
+              runId,
+              '自动重试时限已用尽',
+              `退避等待后重试窗口已超过总时限 ${Math.round(retryTotalMs / 1000)} 秒，不再发起下一次尝试`,
+              { attempt: attempt + 1, maxAttempts, retryTotalMs, error: publicError(error).code },
+            );
+            throw error;
+          }
         }
       }
       const configuredTask = (this.state.snapshot().config?.tasks || [])
@@ -1364,13 +1468,7 @@ export class BackupAgent {
           ...(Number.isSafeInteger(result.objectsTotal) ? { objectsTotal: result.objectsTotal } : {}),
           ...(result.objectsDigest ? { objectsDigest: result.objectsDigest } : {}),
           ...(Number.isSafeInteger(result.objectsBytes) ? { objectsBytes: result.objectsBytes } : {}),
-          summary: `${result.summary.fileCount} 个文件，${result.summary.sizeBytes} 字节，${result.summary.objectCount} 个加密对象；一致性 ${result.summary.consistency}`
-            + (result.summary.filterStats.excludedIncludeCount + result.summary.filterStats.excludedExcludeCount + result.summary.filterStats.excludedDirectoryCount > 0
-              ? `；过滤排除 ${result.summary.filterStats.excludedIncludeCount + result.summary.filterStats.excludedExcludeCount} 个文件、${result.summary.filterStats.excludedDirectoryCount} 个目录` : '')
-            + (result.summary.filterStats.oversizedFileCount > 0
-              ? `；跳过 ${result.summary.filterStats.oversizedFileCount} 个超限文件（${result.summary.filterStats.oversizedBytes} 字节）` : '')
-            + (result.summary.filterStats.unstableFileCount > 0
-              ? `；跳过 ${result.summary.filterStats.unstableFileCount} 个未稳定文件` : ''),
+          summary: backupRunSuccessSummary(result.summary, encrypted),
           summaryDetails: result.summary,
         },
       };
@@ -2196,7 +2294,14 @@ export class BackupAgent {
       if (!supportsProviderCapability(provider, 'recoveryDownload', 'downloadBackupArtifact')) {
         throw new AgentError('CAPABILITY_UNAVAILABLE', '当前 Provider 不支持云盘备份文件下载');
       }
-      artifact = await provider.downloadBackupArtifact(payload);
+      // 预下载限额前置下发：64 MiB 上限必须在插件开始下载前传入，
+      // 不能只在下载完成后检查（超额包已占满暂存）。Agent 最后强制覆盖
+      // 用户字段——命令携带的任何 maxArtifactBytes（含恶意放大值）一律无效。
+      artifact = await provider.downloadBackupArtifact({
+        ...payload,
+        maxArtifactBytes: EXTERNAL_DOWNLOAD_MAX_BYTES,
+      });
+      // 兼容忽略预下载上限的旧插件：返回值大小检查保留为最终防线。
       if (artifact.sizeBytes > EXTERNAL_DOWNLOAD_MAX_BYTES) {
         throw new AgentError('LIMIT_EXCEEDED', '单个云盘备份文件超过 64 MiB 下载上限');
       }
@@ -2385,7 +2490,12 @@ export class BackupAgent {
         throw new AgentError('INVALID_COMMAND', 'RESTORE_DOWNLOAD 必须显式声明 downloadOnly');
       }
       const restoreJobId = requiredCommandText(payload.restoreJobId, 'restoreJobId', 128);
-      const versionId = requiredCommandText(payload.versionId || payload.runId, 'versionId', 128);
+      // 批次身份守卫在打开任何存储前执行：身份矛盾的命令不触达云盘账号
+      // 或本地仓库，也不创建下载目录。
+      const { versionId, runId, subdirectory } = restoreDownloadIdentity(payload);
+      const task = this.findTask(payload);
+      const taskId = typeof payload.taskId === 'string' && payload.taskId !== ''
+        ? requiredCommandText(payload.taskId, 'taskId', 128) : taskIdOf(task) || null;
       const targetPath = safeDownloadTargetPath(payload.targetPath);
       const includeObjects = payload.includeObjects === true;
       const files = normalizeRestoreDownloadFiles(payload.files, { allowRelativeNames: includeObjects });
@@ -2404,7 +2514,7 @@ export class BackupAgent {
         throw new AgentError('INVALID_COMMAND', 'targetRoot 与本节点上报的备份下载目录不一致，拒绝执行');
       }
       const requestedProvider = payload.provider
-        || this.findTask(payload)?.provider
+        || task?.provider
         || this.provider?.type
         || this.config.provider;
       const effectiveFiles = includeObjects
@@ -2426,7 +2536,9 @@ export class BackupAgent {
       let bytesTotal = 0;
       for (const file of effectiveFiles) {
         try {
-          const fetched = await this.fetchRestoreDownloadFile(requestedProvider, payload, file);
+          const fetched = await this.fetchRestoreDownloadFile(requestedProvider, payload, file, {
+            versionId, runId, subdirectory, taskId,
+          });
           try {
             // name 允许保留 objects/ 相对目录结构；先建目录再原子落盘。
             const entryDirectory = path.dirname(path.join(directory, file.name));
@@ -2688,7 +2800,7 @@ export class BackupAgent {
    * 用其已核验的 downloadFile。加密原包与多对象旧批次一律按字节复制，
    * 不做任何解密或解包。
    */
-  async fetchRestoreDownloadFile(requestedProvider, payload, file) {
+  async fetchRestoreDownloadFile(requestedProvider, payload, file, identity = null) {
     if (requestedProvider === 'local-fs') {
       const repositoryRoot = localRepositoryRoot(this.config, payload, this.findTask(payload));
       if (!repositoryRoot) throw new AgentError('INVALID_COMMAND', 'local-fs 下载缺少存储账号根目录');
@@ -2706,11 +2818,19 @@ export class BackupAgent {
         throw new AgentError('CAPABILITY_UNAVAILABLE', '当前 Agent 未绑定支持云盘下载的 Provider');
       }
       await useCloudAccount(provider, payload, this.findTask(payload));
+      // 显式传参：只携带账号定位、对象路径与批次身份（versionId/runId）、
+      // 相对目录（subdirectory）及必要任务坐标（taskId），不展开任意用户
+      // payload 字段；插件据此核对对象归属，身份矛盾已在命令入口拒绝。
+      // 浏览器暂存下载（STORAGE_DOWNLOAD）与 64 MiB 限额保持原行为。
       const artifact = await provider.downloadBackupArtifact({
         rootRef: payload.rootRef,
         accountId: payload.accountId || payload.targetAccountId,
         path: file.path,
         config: payload.config,
+        versionId: identity?.versionId,
+        runId: identity?.runId,
+        subdirectory: identity?.subdirectory ?? '',
+        ...(identity?.taskId ? { taskId: identity.taskId } : {}),
       });
       return {
         sourceFile: artifact.temporaryFile,

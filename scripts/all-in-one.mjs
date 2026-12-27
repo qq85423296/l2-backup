@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { constants } from 'node:fs'
-import { chmod, mkdir, open, realpath, unlink } from 'node:fs/promises'
+import { chmod, mkdir, open, readFile, realpath, unlink } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
@@ -193,7 +193,50 @@ function explicitUpdateEnvironment() {
   return environment
 }
 
-export function childEnvironment(kind, runtime, protocol = null) {
+// The host may explicitly configure the Agent provider. An explicit value is
+// forwarded verbatim: the launcher never silently switches an explicit
+// external configuration back to local, and the Agent reports the real
+// validation error when that configuration is wrong.
+function explicitAgentProvider() {
+  const value = process.env.AGENT_PROVIDER
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+// Auto-detection may select the detected client's provider only while its
+// plugin is installed and runtime-loadable in the shared plugin directory. The
+// current.json pointer is validated with the same contract as the Agent plugin
+// registry: enabled must be boolean, runtimeEnabled only boolean or absent,
+// and a mismatched id is rejected — a missing, malformed, or mismatched
+// pointer never triggers auto-selection (the local default stays first).
+// enabled=false with runtimeEnabled=true stays loadable so existing accounts
+// keep running; signature verification and loading stay with the Agent and
+// control plane.
+async function installedPluginRuntimeLoadable(pluginDir, providerId) {
+  try {
+    const pointer = JSON.parse(await readFile(path.join(pluginDir, providerId, 'current.json'), 'utf8'))
+    if (!pointer || typeof pointer !== 'object' || Array.isArray(pointer)) return false
+    if (pointer.enabled !== true && pointer.enabled !== false) return false
+    if (pointer.runtimeEnabled !== undefined && pointer.runtimeEnabled !== null
+      && typeof pointer.runtimeEnabled !== 'boolean') return false
+    if (pointer.id !== undefined && pointer.id !== providerId) return false
+    const runtimeEnabled = pointer.runtimeEnabled ?? pointer.enabled
+    return runtimeEnabled !== false
+  } catch {
+    return false
+  }
+}
+
+export async function resolveAgentProvider(detected, {
+  explicitProvider = explicitAgentProvider(),
+  pluginDir = path.join(DATA_ROOT, 'plugins'),
+  cloudProviderId,
+} = {}) {
+  if (explicitProvider) return explicitProvider
+  if (!detected || !cloudProviderId) return 'local-fs'
+  return (await installedPluginRuntimeLoadable(pluginDir, cloudProviderId)) ? cloudProviderId : 'local-fs'
+}
+
+export function childEnvironment(kind, runtime, protocol = null, { agentProvider } = {}) {
   const common = {
     PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
     LANG: 'C.UTF-8',
@@ -242,7 +285,7 @@ export function childEnvironment(kind, runtime, protocol = null) {
     AGENT_STATE_DIR: path.join(DATA_ROOT, 'agent'),
     AGENT_HEALTH_FILE: path.join(DATA_ROOT, 'agent', 'health.json'),
     AGENT_SOURCE_ROOTS: path.join(DATA_ROOT, 'source'),
-    AGENT_PROVIDER: 'local-fs',
+    AGENT_PROVIDER: agentProvider ?? 'local-fs',
     AGENT_REPOSITORY_ROOT: path.join(DATA_ROOT, 'repository'),
     AGENT_RESTORE_ROOT: path.join(DATA_ROOT, 'staging'),
     AGENT_DOWNLOAD_ROOT: path.join(DATA_ROOT, 'downloads'),
@@ -250,10 +293,11 @@ export function childEnvironment(kind, runtime, protocol = null) {
   }
 }
 
-function supervise(runtime, protocol) {
+function supervise(runtime, protocol, agentProvider) {
   const records = new Set()
   let shuttingDown = false
   let status = 0
+  let failure = null
   let terminateTimer
   let exitTimer
 
@@ -262,6 +306,9 @@ function supervise(runtime, protocol) {
     if (!shuttingDown || !allClosed()) return
     clearTimeout(terminateTimer)
     clearTimeout(exitTimer)
+    // 退出诊断只记录失败的子进程及其退出码或信号，不含路径、参数或
+    // 凭据；首次部署仅凭容器日志即可定位是哪个子进程以何种方式退出。
+    if (failure) process.stderr.write(`[all-in-one] 一体机已停止：${failure}\n`)
     process.exitCode = status
   }
   const signalChildren = signal => {
@@ -277,7 +324,10 @@ function supervise(runtime, protocol) {
     terminateTimer = setTimeout(() => signalChildren('SIGKILL'), 10_000)
     // A malformed child must not be able to keep a failed one-shot container
     // alive forever. Docker remains responsible for restarting the service.
-    exitTimer = setTimeout(() => { process.exit(status) }, 15_000)
+    exitTimer = setTimeout(() => {
+      process.stderr.write(`[all-in-one] 子进程未在 15 秒内退出，强制结束（${failure || '原因未知'}）\n`)
+      process.exit(status)
+    }, 15_000)
     maybeFinish()
   }
 
@@ -294,6 +344,7 @@ function supervise(runtime, protocol) {
         ? error.code
         : 'SPAWN_ERROR'
       if (!shuttingDown) process.stderr.write(`[all-in-one] ${name} 子进程错误: ${code}\n`)
+      failure ??= `${name} 子进程错误（${code}）`
       shutdown(true)
     })
     child.once('close', (code, signal) => {
@@ -301,6 +352,7 @@ function supervise(runtime, protocol) {
       if (!shuttingDown) {
         const reason = signal ? `signal=${signal}` : `code=${Number(code)}`
         process.stderr.write(`[all-in-one] ${name} 子进程意外退出 (${reason})，正在停止一体机\n`)
+        failure ??= `${name} 子进程退出（${reason}）`
         shutdown(true)
       } else {
         maybeFinish()
@@ -317,7 +369,7 @@ function supervise(runtime, protocol) {
   }
 
   launch('server', path.join(APP_ROOT, 'server', 'src', 'index.js'), childEnvironment('server', runtime, protocol))
-  launch('agent', path.join(APP_ROOT, 'agent', 'src', 'index.js'), childEnvironment('agent', runtime, protocol))
+  launch('agent', path.join(APP_ROOT, 'agent', 'src', 'index.js'), childEnvironment('agent', runtime, protocol, { agentProvider }))
   process.stderr.write(`[all-in-one] 已发起控制面与 Agent；内部 HTTP 端口为 ${PORT}\n`)
 }
 
@@ -327,7 +379,7 @@ export async function main() {
   // Detection is read-only on every start. The established runtime file remains
   // the sole persisted secret state, so restarts retain exactly the same keys.
   const protocol = await detectProtocolConstants()
-  supervise(runtime, protocol)
+  supervise(runtime, protocol, await resolveAgentProvider(protocol))
 }
 
 if (import.meta.main) {

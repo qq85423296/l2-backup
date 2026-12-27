@@ -6,11 +6,18 @@ import {
   deleteStorageFolder,
   getStorageFolder,
   type StorageFolderOperation,
-} from '../services/storage'
-import { getCloudWorkspace, listCloudRecycleBin } from '../services/cloud-workspace'
-import type { CloudRecycleItem, CloudWorkspace, CloudWorkspaceEntry } from '../types/cloud-workspace'
-import { statusLabel } from '../utils/status-label'
-import { workspaceState } from './workspace'
+} from '../services/storage.ts'
+import {
+  describeCloudWorkspaceError,
+  getCloudQuota,
+  getCloudWorkspace,
+  listCloudRecycleBin,
+  type CloudWorkspaceErrorDetail,
+} from '../services/cloud-workspace.ts'
+import type { CloudQuotaResult, CloudRecycleItem, CloudWorkspace, CloudWorkspaceEntry, CloudWorkspaceQuota } from '../types/cloud-workspace.ts'
+import { createRequestId } from '../utils/id.ts'
+import { statusLabel } from '../utils/status-label.ts'
+import { workspaceState } from './workspace.ts'
 
 const demoEntries: Record<string, CloudWorkspaceEntry[]> = {
   '': [
@@ -37,6 +44,13 @@ export const cloudWorkspaceState = reactive({
   workspace: null as CloudWorkspace | null,
   workspaceLoading: false,
   workspaceError: '',
+  accountError: '',
+  accountErrorCode: '',
+  quota: null as CloudWorkspaceQuota | null,
+  quotaLoading: false,
+  quotaError: '',
+  quotaCheckedAt: '',
+  quotaLoaded: false,
   entries: [] as CloudWorkspaceEntry[],
   directoryPath: '',
   directoryLoading: false,
@@ -54,10 +68,14 @@ export const cloudWorkspaceState = reactive({
 })
 
 let workspaceSequence = 0
+let quotaSequence = 0
 let directorySequence = 0
 let recycleSequence = 0
 let workspaceTimer: number | undefined
 let directoryTimer: number | undefined
+let workspaceAbort: AbortController | undefined
+let quotaAbort: AbortController | undefined
+const CLOUD_WORKSPACE_REQUEST_TIMEOUT_MS = 15_000
 
 function demoKey(accountId: string, path: string): string {
   return `${accountId}:${path}`
@@ -112,19 +130,109 @@ function clearTimer(timer: number | undefined) {
   if (timer !== undefined) window.clearTimeout(timer)
 }
 
-export function resetCloudWorkspace(accountId = '') {
+function requestWithTimeout<T>(
+  controller: AbortController,
+  task: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = CLOUD_WORKSPACE_REQUEST_TIMEOUT_MS,
+): Promise<T> {
+  const delay = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : CLOUD_WORKSPACE_REQUEST_TIMEOUT_MS
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const timer = window.setTimeout(() => {
+      if (settled) return
+      settled = true
+      controller.abort()
+      reject(Object.assign(new Error('请求超时，请稍后重试。'), { code: 'TIMEOUT', status: 0 }))
+    }, delay)
+    const finish = (callback: () => void) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      callback()
+    }
+    Promise.resolve().then(() => task(controller.signal)).then(
+      value => finish(() => resolve(value)),
+      error => finish(() => reject(error)),
+    )
+  })
+}
+
+function invalidateCloudWorkspaceRequests() {
   workspaceSequence += 1
+  quotaSequence += 1
   directorySequence += 1
   recycleSequence += 1
   clearTimer(workspaceTimer)
   clearTimer(directoryTimer)
   workspaceTimer = undefined
   directoryTimer = undefined
+  workspaceAbort?.abort()
+  workspaceAbort = undefined
+  quotaAbort?.abort()
+  quotaAbort = undefined
+}
+
+function clearAccountErrorForRetry() {
+  if (!cloudWorkspaceState.accountError && !cloudWorkspaceState.accountErrorCode) return
+  cloudWorkspaceState.accountError = ''
+  cloudWorkspaceState.accountErrorCode = ''
+}
+
+function applyAccountLevelRejection(detail: CloudWorkspaceErrorDetail) {
+  invalidateCloudWorkspaceRequests()
+  Object.assign(cloudWorkspaceState, {
+    workspace: null,
+    workspaceLoading: false,
+    workspaceError: '',
+    quota: null,
+    quotaLoading: false,
+    quotaError: '',
+    quotaCheckedAt: '',
+    quotaLoaded: false,
+    entries: [],
+    directoryPath: '',
+    directoryLoading: false,
+    directoryLoaded: false,
+    directoryPending: false,
+    directoryError: '',
+    nextCursor: null,
+    truncated: false,
+    recycleItems: [],
+    recycleLoading: false,
+    recycleLoaded: false,
+    recycleError: '',
+    recycleNextCursor: null,
+    recycleTruncated: false,
+    accountError: detail.message,
+    accountErrorCode: detail.code,
+  })
+}
+
+export function handleCloudWorkspaceAccountError(
+  error: unknown,
+  accountId = cloudWorkspaceState.accountId,
+): CloudWorkspaceErrorDetail {
+  const detail = describeCloudWorkspaceError(error, '账号访问被拒绝，请重新加载或返回存储空间列表。')
+  if (detail.accountLevel && accountId && cloudWorkspaceState.accountId === accountId) {
+    applyAccountLevelRejection(detail)
+  }
+  return detail
+}
+
+export function resetCloudWorkspace(accountId = '') {
+  invalidateCloudWorkspaceRequests()
   Object.assign(cloudWorkspaceState, {
     accountId,
     workspace: null,
     workspaceLoading: false,
     workspaceError: '',
+    accountError: '',
+    accountErrorCode: '',
+    quota: null,
+    quotaLoading: false,
+    quotaError: '',
+    quotaCheckedAt: '',
+    quotaLoaded: false,
     entries: [],
     directoryPath: '',
     directoryLoading: false,
@@ -142,18 +250,79 @@ export function resetCloudWorkspace(accountId = '') {
   })
 }
 
-export async function loadCloudWorkspace(accountId: string): Promise<void> {
+export async function loadCloudWorkspace(accountId: string, options: { timeoutMs?: number } = {}): Promise<void> {
+  if (!accountId) return
+  if (cloudWorkspaceState.accountId !== accountId) resetCloudWorkspace(accountId)
   const sequence = ++workspaceSequence
+  workspaceAbort?.abort()
+  const controller = new AbortController()
+  workspaceAbort = controller
+  clearAccountErrorForRetry()
   cloudWorkspaceState.workspaceLoading = true
   cloudWorkspaceState.workspaceError = ''
   try {
-    const workspace = isRealMode ? await getCloudWorkspace(accountId) : demoWorkspace(accountId)
-    if (sequence !== workspaceSequence) return
+    const workspace = isRealMode
+      ? await requestWithTimeout(
+          controller,
+          signal => getCloudWorkspace(accountId, { includeQuota: false, signal }),
+          options.timeoutMs,
+        )
+      : demoWorkspace(accountId)
+    if (sequence !== workspaceSequence || cloudWorkspaceState.accountId !== accountId) return
     cloudWorkspaceState.workspace = workspace
   } catch (error) {
-    if (sequence === workspaceSequence) cloudWorkspaceState.workspaceError = error instanceof Error ? error.message : '云盘工作区加载失败。'
+    if (sequence !== workspaceSequence || cloudWorkspaceState.accountId !== accountId) return
+    const detail = describeCloudWorkspaceError(error, '云盘工作区概览加载失败，请稍后重试。')
+    if (detail.accountLevel) {
+      applyAccountLevelRejection(detail)
+      return
+    }
+    cloudWorkspaceState.workspace = null
+    cloudWorkspaceState.workspaceError = detail.message
   } finally {
-    if (sequence === workspaceSequence) cloudWorkspaceState.workspaceLoading = false
+    if (sequence === workspaceSequence && cloudWorkspaceState.accountId === accountId) {
+      cloudWorkspaceState.workspaceLoading = false
+    }
+  }
+}
+
+export async function loadCloudQuota(accountId: string, options: { timeoutMs?: number } = {}): Promise<void> {
+  if (!accountId) return
+  if (cloudWorkspaceState.accountId !== accountId) resetCloudWorkspace(accountId)
+  const sequence = ++quotaSequence
+  quotaAbort?.abort()
+  const controller = new AbortController()
+  quotaAbort = controller
+  clearAccountErrorForRetry()
+  cloudWorkspaceState.quotaLoading = true
+  cloudWorkspaceState.quotaError = ''
+  try {
+    const result: CloudQuotaResult = isRealMode
+      ? await requestWithTimeout(
+          controller,
+          signal => getCloudQuota(accountId, { signal }),
+          options.timeoutMs,
+        )
+      : { quota: demoWorkspace(accountId).quota, checkedAt: new Date().toISOString() }
+    if (sequence !== quotaSequence || cloudWorkspaceState.accountId !== accountId) return
+    cloudWorkspaceState.quota = result.quota
+    cloudWorkspaceState.quotaCheckedAt = result.checkedAt
+    cloudWorkspaceState.quotaLoaded = true
+  } catch (error) {
+    if (sequence !== quotaSequence || cloudWorkspaceState.accountId !== accountId) return
+    const detail = describeCloudWorkspaceError(error, '容量查询失败，请稍后重试。')
+    if (detail.accountLevel) {
+      applyAccountLevelRejection(detail)
+      return
+    }
+    cloudWorkspaceState.quota = null
+    cloudWorkspaceState.quotaCheckedAt = ''
+    cloudWorkspaceState.quotaError = detail.message
+    cloudWorkspaceState.quotaLoaded = true
+  } finally {
+    if (sequence === quotaSequence && cloudWorkspaceState.accountId === accountId) {
+      cloudWorkspaceState.quotaLoading = false
+    }
   }
 }
 
@@ -174,10 +343,10 @@ async function requestDirectory(
   append: boolean,
   attempt: number,
 ): Promise<void> {
-  if (sequence !== directorySequence) return
+  if (sequence !== directorySequence || cloudWorkspaceState.accountId !== accountId) return
   try {
     const result = await browseStorageAccount(accountId, path, cursor, browseId)
-    if (sequence !== directorySequence) return
+    if (sequence !== directorySequence || cloudWorkspaceState.accountId !== accountId) return
     const status = result.status.trim().toUpperCase()
     cloudWorkspaceState.directoryPending = ['PENDING', 'RUNNING'].includes(status)
     if (['PENDING', 'RUNNING'].includes(status)) {
@@ -186,24 +355,39 @@ async function requestDirectory(
       waitForBrowse(sequence, result.browseId, accountId, path, cursor, append, attempt)
       return
     }
-    if (status !== 'SUCCEEDED') throw new Error(result.error || `目录浏览未成功（${statusLabel(result.status)}）。`)
+    if (status !== 'SUCCEEDED') {
+      throw Object.assign(
+        new Error(result.error || `目录浏览未成功（${statusLabel(result.status)}）。`),
+        { code: result.errorCode || 'DIRECTORY_FAILED', status: 0 },
+      )
+    }
     cloudWorkspaceState.entries = append ? [...cloudWorkspaceState.entries, ...result.entries] : result.entries
     cloudWorkspaceState.nextCursor = result.nextCursor
     cloudWorkspaceState.truncated = result.truncated
     cloudWorkspaceState.directoryLoaded = true
     cloudWorkspaceState.directoryError = result.error || ''
   } catch (error) {
-    if (sequence === directorySequence) {
+    if (sequence === directorySequence && cloudWorkspaceState.accountId === accountId) {
+      const detail = describeCloudWorkspaceError(error, '目录加载失败，请稍后重试。')
+      if (detail.accountLevel) {
+        applyAccountLevelRejection(detail)
+        return
+      }
       cloudWorkspaceState.directoryPending = false
-      cloudWorkspaceState.directoryError = error instanceof Error ? error.message : '目录加载失败。'
+      cloudWorkspaceState.directoryError = detail.message
       cloudWorkspaceState.directoryLoaded = true
     }
   } finally {
-    if (sequence === directorySequence && !cloudWorkspaceState.directoryPending) cloudWorkspaceState.directoryLoading = false
+    if (sequence === directorySequence && cloudWorkspaceState.accountId === accountId && !cloudWorkspaceState.directoryPending) {
+      cloudWorkspaceState.directoryLoading = false
+    }
   }
 }
 
 export async function loadCloudDirectory(accountId: string, path: string, append = false): Promise<void> {
+  if (!accountId) return
+  if (cloudWorkspaceState.accountId !== accountId) resetCloudWorkspace(accountId)
+  clearAccountErrorForRetry()
   if (append && !cloudWorkspaceState.nextCursor) return
   const sequence = ++directorySequence
   clearTimer(directoryTimer)
@@ -229,6 +413,9 @@ export async function loadCloudDirectory(accountId: string, path: string, append
 }
 
 export async function loadCloudRecycleBin(accountId: string, append = false): Promise<void> {
+  if (!accountId) return
+  if (cloudWorkspaceState.accountId !== accountId) resetCloudWorkspace(accountId)
+  clearAccountErrorForRetry()
   if (append && !cloudWorkspaceState.recycleNextCursor) return
   const sequence = ++recycleSequence
   cloudWorkspaceState.recycleLoading = true
@@ -244,23 +431,35 @@ export async function loadCloudRecycleBin(accountId: string, append = false): Pr
           nextCursor: null,
           truncated: false,
         }
-    if (sequence !== recycleSequence) return
+    if (sequence !== recycleSequence || cloudWorkspaceState.accountId !== accountId) return
     cloudWorkspaceState.recycleItems = append ? [...cloudWorkspaceState.recycleItems, ...result.items] : result.items
     cloudWorkspaceState.recycleNextCursor = result.nextCursor
     cloudWorkspaceState.recycleTruncated = result.truncated
     cloudWorkspaceState.recycleLoaded = true
   } catch (error) {
-    if (sequence === recycleSequence) {
-      cloudWorkspaceState.recycleError = error instanceof Error ? error.message : '回收站加载失败。'
+    if (sequence === recycleSequence && cloudWorkspaceState.accountId === accountId) {
+      const detail = describeCloudWorkspaceError(error, '回收站加载失败，请稍后重试。')
+      if (detail.accountLevel) {
+        applyAccountLevelRejection(detail)
+        return
+      }
+      cloudWorkspaceState.recycleError = detail.message
       cloudWorkspaceState.recycleLoaded = true
     }
   } finally {
-    if (sequence === recycleSequence) cloudWorkspaceState.recycleLoading = false
+    if (sequence === recycleSequence && cloudWorkspaceState.accountId === accountId) {
+      cloudWorkspaceState.recycleLoading = false
+    }
   }
 }
 
-export async function createCloudFolder(accountId: string, parentPath: string, name: string): Promise<StorageFolderOperation> {
-  if (isRealMode) return createStorageFolder(accountId, { parentPath, name })
+export async function createCloudFolder(
+  accountId: string,
+  parentPath: string,
+  name: string,
+  idempotencyKey = createRequestId(),
+): Promise<StorageFolderOperation> {
+  if (isRealMode) return createStorageFolder(accountId, { parentPath, name }, idempotencyKey)
   ensureDemoDirectories(accountId)
   const key = demoKey(accountId, parentPath)
   const entries = cloudWorkspaceDemoDirectories[key] || []
@@ -273,8 +472,13 @@ export async function createCloudFolder(accountId: string, parentPath: string, n
   return { folderId: `demo-folder-${Date.now()}`, status: 'SUCCEEDED', parentPath, path, name }
 }
 
-export async function deleteCloudFolder(accountId: string, parentPath: string, name: string): Promise<StorageFolderOperation> {
-  if (isRealMode) return deleteStorageFolder(accountId, { parentPath, name })
+export async function deleteCloudFolder(
+  accountId: string,
+  parentPath: string,
+  name: string,
+  idempotencyKey = createRequestId(),
+): Promise<StorageFolderOperation> {
+  if (isRealMode) return deleteStorageFolder(accountId, { parentPath, name }, idempotencyKey)
   const path = parentPath ? `${parentPath}/${name}` : name
   if ((cloudWorkspaceDemoDirectories[demoKey(accountId, path)] || []).length) throw new Error('目录非空，不能删除。')
   const key = demoKey(accountId, parentPath)
@@ -288,4 +492,16 @@ export async function deleteCloudFolder(accountId: string, parentPath: string, n
 
 export function getCloudFolderOperation(accountId: string, folderId: string): Promise<StorageFolderOperation> {
   return getStorageFolder(accountId, folderId)
+}
+
+export async function reloadCloudWorkspace(accountId: string, path = ''): Promise<void> {
+  if (!accountId) return
+  if (cloudWorkspaceState.accountId !== accountId) resetCloudWorkspace(accountId)
+  clearAccountErrorForRetry()
+  await Promise.all([
+    loadCloudWorkspace(accountId),
+    loadCloudQuota(accountId),
+    loadCloudDirectory(accountId, path),
+    cloudWorkspaceState.recycleLoaded ? loadCloudRecycleBin(accountId) : Promise.resolve(),
+  ])
 }

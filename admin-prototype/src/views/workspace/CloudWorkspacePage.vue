@@ -29,9 +29,12 @@ import {
   createCloudFolder,
   deleteCloudFolder,
   getCloudFolderOperation,
+  handleCloudWorkspaceAccountError,
   loadCloudDirectory,
+  loadCloudQuota,
   loadCloudRecycleBin,
   loadCloudWorkspace,
+  reloadCloudWorkspace,
   resetCloudWorkspace,
 } from '../../stores/cloudWorkspace'
 import {
@@ -76,6 +79,8 @@ const folderLoading = ref(false)
 const folderError = ref('')
 const folderStatus = ref('')
 let folderSequence = 0
+let folderIdempotencyKey = ''
+let folderKeyContext = ''
 
 const uploadVisible = ref(false)
 const uploadFile = ref<File | null>(null)
@@ -91,6 +96,9 @@ const completionUncertain = ref(false)
 let uploadIdempotencyKey = ''
 let uploadSequence = 0
 let uploadAbort: AbortController | undefined
+let downloadSequence = 0
+let downloadAbort: AbortController | undefined
+let accountContextEpoch = 0
 
 const workspace = computed(() => cloudWorkspaceState.workspace)
 const entries = computed(() => cloudWorkspaceState.entries)
@@ -123,18 +131,58 @@ const breadcrumbs = computed(() => {
     return { label, path }
   })
 })
-const pageRefreshing = computed(() => cloudWorkspaceState.workspaceLoading || cloudWorkspaceState.directoryLoading)
+const pageRefreshing = computed(() => cloudWorkspaceState.workspaceLoading || cloudWorkspaceState.directoryLoading || cloudWorkspaceState.quotaLoading)
 const latestIssue = computed(() => workspace.value?.activity.find(item => ['FAILED', 'UNKNOWN'].includes(item.status.toUpperCase())))
-const pendingErrorCount = computed(() => workspace.value?.backupStats.pendingErrors ?? 0)
+const pendingErrorCount = computed(() => workspace.value?.backupStats.pendingErrors ?? null)
 const quotaValue = computed(() => {
-  const quota = workspace.value?.quota
+  const quota = cloudWorkspaceState.quota
+  if (cloudWorkspaceState.quotaLoading && !quota && !cloudWorkspaceState.quotaError) return '读取中'
   if (!quota || quota.usedBytes === null || quota.totalBytes === null) return '未知'
   return `${formatSize(quota.usedBytes)} / ${formatSize(quota.totalBytes)}`
 })
-const authorizationLabel = computed(() => statusLabel(workspace.value?.authorization.status || 'UNKNOWN'))
+const quotaTrend = computed(() => {
+  if (cloudWorkspaceState.quotaLoading) return '正在读取容量…'
+  if (cloudWorkspaceState.quotaError) return '容量暂不可用'
+  const quota = cloudWorkspaceState.quota
+  if (!quota) return '容量未知'
+  return quota.freeBytes === null ? '剩余容量未知' : `剩余 ${formatSize(quota.freeBytes)}`
+})
+const authorizationLabel = computed(() => {
+  if (!workspace.value) return cloudWorkspaceState.workspaceLoading ? '读取中' : '未知'
+  return statusLabel(workspace.value.authorization.status || 'UNKNOWN')
+})
 const authorizationTone = computed<'success' | 'danger' | 'warning'>(() => {
+  if (!workspace.value) return cloudWorkspaceState.workspaceError ? 'danger' : 'warning'
   const status = workspace.value?.authorization.status.toUpperCase()
   return status === 'SUCCEEDED' ? 'success' : status === 'FAILED' || status === 'UNKNOWN' ? 'danger' : 'warning'
+})
+const authorizationTrend = computed(() => {
+  if (!workspace.value) return cloudWorkspaceState.workspaceLoading ? '正在读取授权状态…' : cloudWorkspaceState.workspaceError ? '授权状态暂不可用' : '最近检查时间未知'
+  return workspace.value.authorization.lastCheckedAt ? `最近检查：${formatTime(workspace.value.authorization.lastCheckedAt)}` : '最近检查时间未知'
+})
+const statsValue = computed(() => {
+  if (!workspace.value) return cloudWorkspaceState.workspaceLoading ? '读取中' : '未知'
+  const count = workspace.value.backupStats.fileCount
+  return count === null ? '未知' : `${count} 个`
+})
+const statsTrend = computed(() => {
+  if (!workspace.value) return cloudWorkspaceState.workspaceLoading ? '正在读取统计…' : cloudWorkspaceState.workspaceError ? '统计暂不可用' : '占用未知'
+  const size = workspace.value.backupStats.sizeBytes
+  return size === null ? '占用未知' : `占用 ${formatSize(size)}`
+})
+const pendingErrorsValue = computed(() => {
+  if (!workspace.value) return cloudWorkspaceState.workspaceLoading ? '读取中' : '未知'
+  return `${pendingErrorCount.value ?? 0} 项`
+})
+const pendingErrorsTrend = computed(() => {
+  const issue = latestIssue.value
+  if (issue) return `${issue.type}：${issue.message}`
+  if (!workspace.value) return cloudWorkspaceState.workspaceLoading ? '正在读取异常统计…' : cloudWorkspaceState.workspaceError ? '异常统计暂不可用' : '无待处理异常'
+  return '无待处理异常'
+})
+const pendingErrorsTone = computed<'success' | 'danger' | 'default'>(() => {
+  if (!workspace.value) return 'default'
+  return pendingErrorCount.value ? 'danger' : 'success'
 })
 const canUploadHere = computed(() => currentPath.value === '' || currentPath.value === '手动文件' || currentPath.value.startsWith('手动文件/'))
 const uploadBusy = computed(() => ['hashing', 'preparing', 'uploading', 'completing'].includes(uploadStage.value))
@@ -269,11 +317,23 @@ async function refreshDirectory() {
   await loadCloudDirectory(accountId.value, currentPath.value)
 }
 async function refreshWorkspace() {
+  const id = accountId.value
+  if (!id) return
   await Promise.all([
-    loadCloudWorkspace(accountId.value),
-    loadCloudDirectory(accountId.value, currentPath.value),
-    cloudWorkspaceState.recycleLoaded ? loadCloudRecycleBin(accountId.value) : Promise.resolve(),
+    loadCloudWorkspace(id),
+    loadCloudQuota(id),
+    loadCloudDirectory(id, currentPath.value),
+    cloudWorkspaceState.recycleLoaded ? loadCloudRecycleBin(id) : Promise.resolve(),
   ])
+}
+async function reloadAccountWorkspace() {
+  const id = accountId.value
+  if (!id) return
+  selectedPaths.value = []
+  selectedEntry.value = null
+  detailsVisible.value = false
+  currentPath.value = ''
+  await reloadCloudWorkspace(id, '')
 }
 function toggleEntry(entry: CloudWorkspaceEntry, checked: boolean) {
   const path = entryPath(entry)
@@ -304,39 +364,78 @@ function triggerDirectDownload(url: string, name: string) {
   anchor.click()
   anchor.remove()
 }
+function isCurrentAccountContext(account: string, epoch: number): boolean {
+  return epoch === accountContextEpoch
+    && accountId.value === account
+    && cloudWorkspaceState.accountId === account
+    && !cloudWorkspaceState.accountError
+}
+function resetDownloadTransfer() {
+  downloadSequence += 1
+  downloadAbort?.abort()
+  downloadAbort = undefined
+  downloading.value = false
+  downloadError.value = ''
+  downloadProgress.value = ''
+}
 async function downloadEntries(items: CloudWorkspaceEntry[]) {
-  const files = items.filter(item => !isDirectory(item))
+  const files = items.filter(item => !isDirectory(item)).map(entry => ({ entry, path: entryPath(entry) }))
   if (!files.length || downloading.value || !isRealMode) return
+  const sequence = ++downloadSequence
+  const requestAccountId = accountId.value
+  const requestEpoch = accountContextEpoch
+  downloadAbort?.abort()
+  const controller = new AbortController()
+  downloadAbort = controller
+  const isCurrent = () => sequence === downloadSequence
+    && downloadAbort === controller
+    && isCurrentAccountContext(requestAccountId, requestEpoch)
   downloading.value = true
   downloadError.value = ''
   let completed = 0
   const failures: string[] = []
   try {
     for (let index = 0; index < files.length; index += 1) {
-      const entry = files[index]
+      if (!isCurrent()) return
+      const { entry, path } = files[index]
       downloadProgress.value = `正在准备 ${index + 1} / ${files.length}：${entry.name}`
       try {
-        const target = await createCloudDownloadUrl(accountId.value, entryPath(entry))
+        const target = await createCloudDownloadUrl(requestAccountId, path, { signal: controller.signal })
+        if (!isCurrent()) return
         if (target.expiresAt && Date.parse(target.expiresAt) <= Date.now()) throw new Error('临时下载地址已过期，请重试。')
         const directUrl = target.url
-        triggerDirectDownload(directUrl, target.name || entry.name)
+        const downloadName = target.name || entry.name
         target.url = ''
+        if (!isCurrent()) return
+        triggerDirectDownload(directUrl, downloadName)
         completed += 1
       } catch (error) {
-        failures.push(`${entry.name}：${safeError(error, '下载地址获取失败')}`)
+        if (!isCurrent()) return
+        const detail = handleCloudWorkspaceAccountError(error, requestAccountId)
+        failures.push(`${entry.name}：${detail.message || safeError(error, '下载地址获取失败')}`)
+        if (detail.accountLevel) {
+          resetDownloadTransfer()
+          return
+        }
       }
     }
+    if (!isCurrent()) return
     if (failures.length) downloadError.value = failures.join('；')
     if (completed) ElMessage.success(`已开始 ${completed} 个浏览器下载`)
   } finally {
-    downloading.value = false
-    downloadProgress.value = ''
-    detailsVisible.value = false
+    if (isCurrent()) {
+      downloading.value = false
+      downloadProgress.value = ''
+      detailsVisible.value = false
+      downloadAbort = undefined
+    }
   }
 }
 
 function openFolder(mode: 'create' | 'delete', entry?: CloudWorkspaceEntry) {
   folderSequence += 1
+  folderIdempotencyKey = ''
+  folderKeyContext = ''
   folderMode.value = mode
   folderTarget.value = entry || null
   folderName.value = ''
@@ -350,49 +449,90 @@ function closeFolder() {
   folderSequence += 1
   folderVisible.value = false
 }
-async function resolveFolderOperation(initial: StorageFolderOperation, sequence: number): Promise<StorageFolderOperation> {
+async function resolveFolderOperation(initial: StorageFolderOperation, sequence: number, requestAccountId: string): Promise<StorageFolderOperation> {
   let operation = initial
-  for (let attempt = 0; ['PENDING', 'RUNNING'].includes(operation.status) && attempt < 120; attempt += 1) {
+  for (let attempt = 0; ['PENDING', 'RUNNING'].includes(operation.status.toUpperCase()) && attempt < 120; attempt += 1) {
     folderStatus.value = operation.status
     await new Promise<void>(resolve => window.setTimeout(resolve, 500))
-    if (sequence !== folderSequence) return operation
-    operation = await getCloudFolderOperation(accountId.value, operation.folderId)
+    if (sequence !== folderSequence || requestAccountId !== accountId.value) return operation
+    operation = await getCloudFolderOperation(requestAccountId, operation.folderId)
   }
   return operation
+}
+function ensureFolderIdempotencyKey(name: string): string {
+  const context = [accountId.value, folderMode.value, currentPath.value, name].join('\u0000')
+  if (!folderIdempotencyKey || folderKeyContext !== context) {
+    folderIdempotencyKey = createRequestId()
+    folderKeyContext = context
+  }
+  return folderIdempotencyKey
 }
 async function submitFolder() {
   if (folderBusy.value) return
   const sequence = ++folderSequence
+  const requestAccountId = accountId.value
+  const requestPath = currentPath.value
+  const requestMode = folderMode.value
   folderError.value = ''
   folderStatus.value = ''
-  const name = folderMode.value === 'create' ? folderName.value.trim() : folderTarget.value?.name || ''
+  const name = requestMode === 'create' ? folderName.value.trim() : folderTarget.value?.name || ''
   if (!name || name === '.' || name === '..' || /[/\\\0]/.test(name)) {
     folderError.value = '目录名称不能为空，且不能包含斜杠、反斜杠、NUL 或 ..。'
     return
   }
   folderLoading.value = true
   try {
-    const initial = folderMode.value === 'create'
-      ? await createCloudFolder(accountId.value, currentPath.value, name)
-      : await deleteCloudFolder(accountId.value, currentPath.value, name)
-    if (sequence !== folderSequence) return
-    const operation = await resolveFolderOperation(initial, sequence)
-    if (sequence !== folderSequence) return
+    const idempotencyKey = ensureFolderIdempotencyKey(name)
+    const initial = requestMode === 'create'
+      ? await createCloudFolder(requestAccountId, requestPath, name, idempotencyKey)
+      : await deleteCloudFolder(requestAccountId, requestPath, name, idempotencyKey)
+    if (sequence !== folderSequence || requestAccountId !== accountId.value) return
+    const operation = await resolveFolderOperation(initial, sequence, requestAccountId)
+    if (sequence !== folderSequence || requestAccountId !== accountId.value) return
     folderStatus.value = operation.status
     if (operation.status !== 'SUCCEEDED') {
-      folderError.value = storageOperationError(operation.error) || (['PENDING', 'RUNNING'].includes(operation.status)
-        ? '目录操作等待超时，请刷新目录核查。'
-        : `目录操作未完成（${statusLabel(operation.status)}）。`)
+      const accountDetail = handleCloudWorkspaceAccountError(operation.error, requestAccountId)
+      if (accountDetail.accountLevel) {
+        folderError.value = accountDetail.message
+        return
+      }
+      if (operation.status === 'FAILED') {
+        folderIdempotencyKey = ''
+        folderKeyContext = ''
+      }
+      const operationError = storageOperationError(operation.error)
+      if (operation.status === 'UNKNOWN') {
+        folderError.value = operationError || '目录操作结果未知，请先刷新目录核查，不要自动重发。'
+      } else if (['PENDING', 'RUNNING'].includes(operation.status)) {
+        folderError.value = operationError || '目录操作等待超时，请刷新目录核查；未取得最终结果，未自动重发。'
+      } else {
+        folderError.value = operationError || `目录操作未完成（${statusLabel(operation.status)}）。`
+      }
       return
     }
-    ElMessage.success(folderMode.value === 'create' ? '目录已创建' : '空目录已移入回收站')
+    folderIdempotencyKey = ''
+    folderKeyContext = ''
+    const successMessage = requestMode === 'create'
+      ? (operation.created === false || operation.existed === true ? '目录已存在，未重复创建' : '目录已创建')
+      : (operation.deleted === false ? '目录已不存在，无需再次删除' : '空目录已移入回收站')
+    ElMessage.success(successMessage)
     folderVisible.value = false
     cloudWorkspaceState.recycleLoaded = false
-    await loadCloudDirectory(accountId.value, currentPath.value)
+    await loadCloudDirectory(requestAccountId, requestPath)
   } catch (error) {
-    if (sequence === folderSequence) folderError.value = safeError(error, '目录操作失败。')
+    if (sequence === folderSequence && requestAccountId === accountId.value) {
+      const detail = handleCloudWorkspaceAccountError(error, requestAccountId)
+      if (detail.accountLevel) {
+        folderError.value = detail.message
+      } else if (detail.timeout || ['NETWORK_ERROR', 'REQUEST_FAILED', 'TIMEOUT'].includes(detail.code)
+        || /无法连接|网络|中断|未返回/.test(detail.message)) {
+        folderError.value = '目录操作请求异常中断，结果未知，请先刷新目录核查，不要自动重发。'
+      } else {
+        folderError.value = detail.message
+      }
+    }
   } finally {
-    if (sequence === folderSequence) folderLoading.value = false
+    if (sequence === folderSequence && requestAccountId === accountId.value) folderLoading.value = false
   }
 }
 
@@ -412,6 +552,15 @@ function resetUpload() {
   putFinished.value = false
   completionUncertain.value = false
   uploadIdempotencyKey = newIdempotencyKey()
+}
+function clearUploadTransfer() {
+  resetUpload()
+  uploadParentPath.value = ''
+  uploadTargetPath.value = '手动文件'
+  uploadVisible.value = false
+}
+function isCurrentUpload(sequence: number, account: string, epoch: number): boolean {
+  return sequence === uploadSequence && isCurrentAccountContext(account, epoch)
 }
 function openUpload() {
   if (!isRealMode || !canUploadHere.value || uploadBusy.value) return
@@ -446,25 +595,33 @@ async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
   const digest = await window.crypto.subtle.digest('SHA-256', bytes)
   return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
 }
-async function finishUpload(sequence: number) {
+async function finishUpload(sequence: number, requestAccountId: string, requestEpoch: number) {
+  if (!isCurrentUpload(sequence, requestAccountId, requestEpoch)) return
   const file = uploadFile.value
   if (!file || !uploadId.value || !uploadSha256.value) return
+  const uploadIdValue = uploadId.value
+  const uploadShaValue = uploadSha256.value
+  const idempotencyKey = uploadIdempotencyKey
+  const targetPath = uploadTargetPath.value
+  const signal = uploadAbort?.signal
+  const isCurrent = () => isCurrentUpload(sequence, requestAccountId, requestEpoch)
   uploadStage.value = 'completing'
   uploadProgress.value = 80
   uploadMessage.value = '云盘直传已返回，正在等待中心核验最终状态。'
   try {
-    const result = await completeCloudUpload(accountId.value, uploadId.value, uploadSha256.value, uploadIdempotencyKey, uploadAbort?.signal)
-    if (sequence !== uploadSequence) return
+    const result = await completeCloudUpload(requestAccountId, uploadIdValue, uploadShaValue, idempotencyKey, signal)
+    if (!isCurrent()) return
     if (result.status === 'SUCCEEDED') {
       uploadStage.value = 'success'
       uploadProgress.value = 100
       uploadMessage.value = '上传完成'
       completionUncertain.value = false
-      currentPath.value = uploadTargetPath.value
+      currentPath.value = targetPath
       selectedPaths.value = []
       await Promise.all([
-        loadCloudWorkspace(accountId.value),
-        loadCloudDirectory(accountId.value, uploadTargetPath.value),
+        loadCloudWorkspace(requestAccountId),
+        loadCloudQuota(requestAccountId),
+        loadCloudDirectory(requestAccountId, targetPath),
       ])
       return
     }
@@ -474,7 +631,13 @@ async function finishUpload(sequence: number) {
       ? '上传未完成（失败）。'
       : `完成确认尚未成功（${statusLabel(result.status)}），请使用同一上传记录继续核查。`)
   } catch (error) {
-    if (sequence !== uploadSequence) return
+    if (!isCurrent()) return
+    const detail = handleCloudWorkspaceAccountError(error, requestAccountId)
+    if (detail.accountLevel) {
+      uploadStage.value = 'error'
+      uploadMessage.value = detail.message
+      return
+    }
     uploadStage.value = 'unknown'
     completionUncertain.value = true
     uploadMessage.value = `完成确认请求未返回，上传结果未知。请重新核查，不要直接重传。${safeError(error, '')}`
@@ -487,14 +650,23 @@ async function startUpload() {
     closeUpload()
     return
   }
+  const requestAccountId = accountId.value
+  const requestEpoch = accountContextEpoch
+  if (!isCurrentAccountContext(requestAccountId, requestEpoch)) return
   const sequence = ++uploadSequence
   uploadAbort?.abort()
-  uploadAbort = new AbortController()
+  const controller = new AbortController()
+  uploadAbort = controller
+  const isCurrent = () => sequence === uploadSequence
+    && uploadAbort === controller
+    && isCurrentAccountContext(requestAccountId, requestEpoch)
+  const parentPath = uploadParentPath.value
+  const targetPath = uploadTargetPath.value
   uploadMessage.value = ''
   completionUncertain.value = false
   try {
     if (putFinished.value && uploadId.value && uploadSha256.value) {
-      await finishUpload(sequence)
+      await finishUpload(sequence, requestAccountId, requestEpoch)
       return
     }
     putFinished.value = false
@@ -502,18 +674,19 @@ async function startUpload() {
     uploadStage.value = 'hashing'
     uploadProgress.value = 10
     const bytes = await file.arrayBuffer()
+    if (!isCurrent()) return
     const sha256 = uploadSha256.value || await sha256Hex(bytes)
-    if (sequence !== uploadSequence) return
+    if (!isCurrent()) return
     uploadSha256.value = sha256
     uploadStage.value = 'preparing'
     uploadProgress.value = 25
-    const prepared = await prepareCloudUpload(accountId.value, {
-      parentPath: uploadParentPath.value,
+    const prepared = await prepareCloudUpload(requestAccountId, {
+      parentPath,
       name: file.name,
       sizeBytes: file.size,
       sha256,
-    }, uploadIdempotencyKey, uploadAbort.signal)
-    if (sequence !== uploadSequence) return
+    }, uploadIdempotencyKey, controller.signal)
+    if (!isCurrent()) return
     uploadId.value = prepared.uploadId
     if (['FAILED', 'UNKNOWN'].includes(prepared.status)) throw new Error(`上传准备未完成（${statusLabel(prepared.status)}）。`)
     if (Date.parse(prepared.expiresAt) <= Date.now()) throw new Error('临时上传地址已过期，请重试。')
@@ -527,43 +700,83 @@ async function startUpload() {
         body: bytes,
         credentials: 'omit',
         redirect: 'error',
-        signal: uploadAbort.signal,
+        signal: controller.signal,
       })
     } finally {
       prepared.uploadUrl = ''
       prepared.uploadHeaders = {}
     }
-    if (sequence !== uploadSequence) return
+    if (!isCurrent()) return
     if (!response.ok) throw new Error(`浏览器直传失败（HTTP ${response.status}），未调用完成确认。`)
     putFinished.value = true
-    await finishUpload(sequence)
+    await finishUpload(sequence, requestAccountId, requestEpoch)
   } catch (error) {
-    if (sequence !== uploadSequence) return
+    if (!isCurrent()) return
+    const detail = handleCloudWorkspaceAccountError(error, requestAccountId)
+    if (detail.accountLevel) {
+      uploadStage.value = 'error'
+      uploadMessage.value = detail.message
+      return
+    }
     const failedStage = uploadStage.value
     uploadStage.value = 'error'
     uploadMessage.value = failedStage === 'uploading'
       ? '浏览器直传失败，未调用完成确认。'
       : safeError(error, '上传未完成。')
   } finally {
-    if (sequence === uploadSequence && !putFinished.value) uploadProgress.value = Math.min(uploadProgress.value, 50)
+    if (isCurrent() && !putFinished.value) uploadProgress.value = Math.min(uploadProgress.value, 50)
   }
 }
 
 watch(accountId, id => {
+  accountContextEpoch += 1
+  resetDownloadTransfer()
+  clearUploadTransfer()
   resetCloudWorkspace(id)
+  folderSequence += 1
+  folderVisible.value = false
+  folderLoading.value = false
+  folderError.value = ''
+  folderStatus.value = ''
+  folderTarget.value = null
+  folderIdempotencyKey = ''
+  folderKeyContext = ''
   currentPath.value = ''
   activeTab.value = 'directory'
   selectedPaths.value = []
+  selectedEntry.value = null
   detailsVisible.value = false
   if (!id) return
   void loadCloudWorkspace(id)
+  void loadCloudQuota(id)
   void loadCloudDirectory(id, '')
 }, { immediate: true })
 
-onBeforeUnmount(() => {
+watch(() => cloudWorkspaceState.accountError, message => {
+  if (!message) return
+  accountContextEpoch += 1
+  resetDownloadTransfer()
+  clearUploadTransfer()
+  currentPath.value = ''
+  activeTab.value = 'directory'
+  selectedPaths.value = []
+  selectedEntry.value = null
+  detailsVisible.value = false
   folderSequence += 1
-  uploadSequence += 1
-  uploadAbort?.abort()
+  folderVisible.value = false
+  folderLoading.value = false
+  folderError.value = ''
+  folderStatus.value = ''
+  folderTarget.value = null
+  folderIdempotencyKey = ''
+  folderKeyContext = ''
+})
+
+onBeforeUnmount(() => {
+  accountContextEpoch += 1
+  resetDownloadTransfer()
+  clearUploadTransfer()
+  folderSequence += 1
   resetCloudWorkspace()
 })
 </script>
@@ -581,36 +794,46 @@ onBeforeUnmount(() => {
       </template>
     </PageHeader>
 
+    <ElAlert v-if="cloudWorkspaceState.accountError" type="error" :closable="false" show-icon :title="cloudWorkspaceState.accountError" class="workspace-alert" data-testid="account-workspace-error">
+      <template #default><ElButton text type="primary" :loading="pageRefreshing" @click="reloadAccountWorkspace">重新加载</ElButton></template>
+    </ElAlert>
+    <template v-else>
     <ElAlert v-if="cloudWorkspaceState.workspaceError" type="error" :closable="false" show-icon :title="cloudWorkspaceState.workspaceError" class="workspace-alert">
-      <template #default><ElButton text type="primary" @click="loadCloudWorkspace(accountId)">重试工作区</ElButton></template>
+      <template #default><ElButton text type="primary" :loading="cloudWorkspaceState.workspaceLoading" @click="loadCloudWorkspace(accountId)">重试工作区</ElButton></template>
+    </ElAlert>
+    <ElAlert v-if="cloudWorkspaceState.quotaError" type="warning" :closable="false" show-icon :title="cloudWorkspaceState.quotaError" class="workspace-alert">
+      <template #default><ElButton text type="primary" :loading="cloudWorkspaceState.quotaLoading" @click="loadCloudQuota(accountId)">重试容量</ElButton></template>
     </ElAlert>
 
-    <template v-if="workspace">
-      <section class="metric-grid cloud-workspace-metrics" aria-label="存储概览">
-        <MetricCard label="云盘容量" :value="quotaValue" note="" :trend="workspace.quota.freeBytes === null ? '剩余容量未知' : `剩余 ${formatSize(workspace.quota.freeBytes)}`" :icon="Coin" />
-        <MetricCard label="授权状态" :value="authorizationLabel" note="" :trend="workspace.authorization.lastCheckedAt ? `最近检查：${formatTime(workspace.authorization.lastCheckedAt)}` : '最近检查时间未知'" :tone="authorizationTone" :icon="CircleCheck" />
-        <MetricCard label="备份文件" :value="workspace.backupStats.fileCount === null ? '未知' : `${workspace.backupStats.fileCount} 个`" note="" :trend="workspace.backupStats.sizeBytes === null ? '占用未知' : `占用 ${formatSize(workspace.backupStats.sizeBytes)}`" :icon="Document" />
-        <MetricCard label="待处理异常" :value="`${pendingErrorCount} 项`" note="" :trend="latestIssue ? `${latestIssue.type}：${latestIssue.message}` : '无待处理异常'" :tone="pendingErrorCount ? 'danger' : 'success'" :icon="Warning" />
-      </section>
+    <section class="metric-grid cloud-workspace-metrics" aria-label="存储概览">
+      <MetricCard label="云盘容量" :value="quotaValue" note="" :trend="quotaTrend" :icon="Coin" />
+      <MetricCard label="授权状态" :value="authorizationLabel" note="" :trend="authorizationTrend" :tone="authorizationTone" :icon="CircleCheck" />
+      <MetricCard label="备份文件" :value="statsValue" note="" :trend="statsTrend" :icon="Document" />
+      <MetricCard label="待处理异常" :value="pendingErrorsValue" note="" :trend="pendingErrorsTrend" :tone="pendingErrorsTone" :icon="Warning" />
+    </section>
+    <div v-if="cloudWorkspaceState.quotaLoaded && !cloudWorkspaceState.quotaLoading && !cloudWorkspaceState.quota && !cloudWorkspaceState.quotaError" class="quota-note">
+      <span>容量暂不可用，其他内容不受影响。</span>
+      <ElButton text type="primary" @click="loadCloudQuota(accountId)">重试容量</ElButton>
+    </div>
 
-      <PanelCard flush>
-        <div class="workspace-tabs" role="tablist" aria-label="存储视图">
-          <button
-            v-for="tab in tabs"
-            :id="`cloud-tab-${tab.id}`"
-            :key="tab.id"
-            type="button"
-            role="tab"
-            :tabindex="activeTab === tab.id ? 0 : -1"
-            :aria-selected="activeTab === tab.id"
-            :aria-controls="`cloud-panel-${tab.id}`"
-            :class="{ active: activeTab === tab.id }"
-            @click="switchTab(tab.id)"
-            @keydown="onTabKeydown($event, tab.id)"
-          >{{ tab.label }}</button>
-        </div>
+    <PanelCard flush>
+      <div class="workspace-tabs" role="tablist" aria-label="存储视图">
+        <button
+          v-for="tab in tabs"
+          :id="`cloud-tab-${tab.id}`"
+          :key="tab.id"
+          type="button"
+          role="tab"
+          :tabindex="activeTab === tab.id ? 0 : -1"
+          :aria-selected="activeTab === tab.id"
+          :aria-controls="`cloud-panel-${tab.id}`"
+          :class="{ active: activeTab === tab.id }"
+          @click="switchTab(tab.id)"
+          @keydown="onTabKeydown($event, tab.id)"
+        >{{ tab.label }}</button>
+      </div>
 
-        <section v-show="activeTab === 'directory'" id="cloud-panel-directory" role="tabpanel" aria-labelledby="cloud-tab-directory" class="workspace-panel">
+      <section v-show="activeTab === 'directory'" id="cloud-panel-directory" role="tabpanel" aria-labelledby="cloud-tab-directory" class="workspace-panel">
           <nav class="cloud-breadcrumbs" aria-label="当前目录路径">
             <button type="button" :aria-current="currentPath === '' ? 'location' : undefined" @click="navigate('')">授权根目录</button>
             <template v-for="item in breadcrumbs" :key="item.path">
@@ -681,9 +904,9 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="cloudWorkspaceState.nextCursor" class="load-more"><ElButton :loading="cloudWorkspaceState.directoryLoading" @click="loadCloudDirectory(accountId, currentPath, true)">加载下一页</ElButton></div>
           <p v-if="cloudWorkspaceState.truncated && !cloudWorkspaceState.nextCursor" class="pagination-note">服务端标记目录结果已截断。</p>
-        </section>
+      </section>
 
-        <section v-show="activeTab === 'recycle'" id="cloud-panel-recycle" role="tabpanel" aria-labelledby="cloud-tab-recycle" class="workspace-panel">
+      <section v-show="activeTab === 'recycle'" id="cloud-panel-recycle" role="tabpanel" aria-labelledby="cloud-tab-recycle" class="workspace-panel">
           <div class="recycle-actions"><ElButton :icon="RefreshRight" :loading="cloudWorkspaceState.recycleLoading" @click="loadCloudRecycleBin(accountId)">刷新回收站</ElButton></div>
           <ElAlert v-if="cloudWorkspaceState.recycleError" type="error" :closable="false" show-icon :title="cloudWorkspaceState.recycleError" class="workspace-alert">
             <template #default><ElButton text type="primary" @click="loadCloudRecycleBin(accountId)">重试回收站</ElButton></template>
@@ -699,19 +922,18 @@ onBeforeUnmount(() => {
             <ElEmpty v-if="cloudWorkspaceState.recycleLoaded && !cloudWorkspaceState.recycleItems.length && !cloudWorkspaceState.recycleError" description="回收站为空" :image-size="64" />
           </div>
           <div v-if="cloudWorkspaceState.recycleNextCursor" class="load-more"><ElButton :loading="cloudWorkspaceState.recycleLoading" @click="loadCloudRecycleBin(accountId, true)">加载下一页</ElButton></div>
-        </section>
+      </section>
 
-        <section v-show="activeTab === 'activity'" id="cloud-panel-activity" role="tabpanel" aria-labelledby="cloud-tab-activity" class="workspace-panel">
-          <ol v-if="workspace.activity.length" class="cloud-activity-list">
-            <li v-for="item in workspace.activity" :key="item.id">
-              <time>{{ formatTime(item.time) }}</time><strong>{{ item.type }}</strong><StatusTag :status="activityStatusLabel(item.status)" :type="activityTone(item)" /><span>{{ item.message || '—' }}</span>
-            </li>
-          </ol>
-          <ElEmpty v-else description="暂无操作记录" :image-size="64" />
-        </section>
-      </PanelCard>
+      <section v-show="activeTab === 'activity'" id="cloud-panel-activity" role="tabpanel" aria-labelledby="cloud-tab-activity" class="workspace-panel">
+        <ol v-if="workspace?.activity?.length" class="cloud-activity-list">
+          <li v-for="item in workspace.activity" :key="item.id">
+            <time>{{ formatTime(item.time) }}</time><strong>{{ item.type }}</strong><StatusTag :status="activityStatusLabel(item.status)" :type="activityTone(item)" /><span>{{ item.message || '—' }}</span>
+          </li>
+        </ol>
+        <ElEmpty v-else :description="cloudWorkspaceState.workspaceLoading ? '正在读取操作记录' : '暂无操作记录'" :image-size="64" />
+      </section>
+    </PanelCard>
     </template>
-    <div v-else-if="cloudWorkspaceState.workspaceLoading" class="workspace-initial-loading" role="status" aria-label="正在加载云盘工作区"><ElSkeleton :rows="8" animated /></div>
 
     <ElDialog v-model="detailsVisible" :title="selectedEntry?.name || '文件详情'" width="min(640px, calc(100vw - 32px))" align-center append-to-body class="cloud-workspace-dialog" data-testid="file-details-dialog">
       <dl v-if="selectedEntry" class="file-details">
@@ -757,6 +979,7 @@ onBeforeUnmount(() => {
 .cloud-back-link { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; margin-bottom: 12px; color: var(--accent); font-size: 13px; font-weight: 500; }
 .cloud-back-link:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
 .workspace-alert { margin-bottom: 12px; }
+.quota-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: -4px 0 12px; padding: 8px 12px; color: var(--muted); background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
 .cloud-workspace-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .workspace-tabs { display: flex; align-items: center; gap: 24px; min-height: 54px; padding: 0 20px; border-bottom: 1px solid var(--line); }
 .workspace-tabs button { position: relative; align-self: stretch; min-width: 56px; padding: 0 2px; color: var(--muted); background: transparent; border: 0; cursor: pointer; font-weight: 500; }

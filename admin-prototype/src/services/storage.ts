@@ -1,8 +1,8 @@
-import { apiFetch } from './api'
-import type { ProviderItem } from '../types/provider'
+import { apiFetch } from './api.ts'
+import type { ProviderItem } from '../types/provider.ts'
 
-export type { ProviderCapabilities, ProviderItem } from '../types/provider'
-export { providerUnavailableReason } from '../types/provider'
+export type { ProviderCapabilities, ProviderItem } from '../types/provider.ts'
+export { providerUnavailableReason } from '../types/provider.ts'
 
 export interface CreateStorageAccountBody {
   providerId: string
@@ -27,6 +27,7 @@ export interface StorageBrowseResult {
   status: string
   browseId: string | null
   error?: string
+  errorCode?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -173,6 +174,9 @@ export interface StorageFolderOperation {
   parentPath?: string | null
   path?: string | null
   name?: string | null
+  created?: boolean
+  deleted?: boolean
+  existed?: boolean
   error?: string | { code?: string; message?: string } | null
 }
 
@@ -294,18 +298,32 @@ function parseFolderOperation(value: unknown): StorageFolderOperation {
   if (typeof folderId !== 'string' || !folderId || typeof folder.status !== 'string') {
     throw new Error('目录创建 API 响应缺少有效的 folderId 或 status。')
   }
-  return { ...folder, folderId } as unknown as StorageFolderOperation
+  const status = folder.status.trim().toUpperCase()
+  if (!status) throw new Error('目录创建 API 响应缺少有效的 status。')
+  return { ...folder, folderId, status } as unknown as StorageFolderOperation
 }
 
-export function createStorageFolder(accountId: string, body: { parentPath: string; name: string }): Promise<StorageFolderOperation> {
+function idempotencyHeaders(idempotencyKey?: string): Record<string, string> {
+  return idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}
+}
+
+export function createStorageFolder(
+  accountId: string,
+  body: { parentPath: string; name: string },
+  idempotencyKey?: string,
+): Promise<StorageFolderOperation> {
   return apiFetch<unknown>(`/api/v1/storage-accounts/${encodeURIComponent(accountId)}/folders`, {
-    method: 'POST', json: body,
+    method: 'POST', json: body, headers: idempotencyHeaders(idempotencyKey),
   }).then(parseFolderOperation)
 }
 
-export function deleteStorageFolder(accountId: string, body: { parentPath: string; name: string }): Promise<StorageFolderOperation> {
+export function deleteStorageFolder(
+  accountId: string,
+  body: { parentPath: string; name: string },
+  idempotencyKey?: string,
+): Promise<StorageFolderOperation> {
   return apiFetch<unknown>(`/api/v1/storage-accounts/${encodeURIComponent(accountId)}/folders`, {
-    method: 'DELETE', json: body,
+    method: 'DELETE', json: body, headers: idempotencyHeaders(idempotencyKey),
   }).then(parseFolderOperation)
 }
 
@@ -381,9 +399,11 @@ export async function browseStorageAccount(accountId: string, path: string, curs
   if (typeof data.truncated !== 'boolean') throw new Error('目录浏览 API 的 truncated 无效。')
   if (data.browseId !== undefined && data.browseId !== null && typeof data.browseId !== 'string') throw new Error('目录浏览 API 的 browseId 无效。')
   let errorMessage: string | undefined
+  let errorCode: string | undefined
   if (typeof data.error === 'string') errorMessage = data.error
   else if (isRecord(data.error) && typeof data.error.message === 'string') {
-    errorMessage = typeof data.error.code === 'string' ? `${data.error.code}: ${data.error.message}` : data.error.message
+    errorCode = typeof data.error.code === 'string' ? data.error.code : undefined
+    errorMessage = data.error.message
   } else if (data.error !== undefined && data.error !== null) throw new Error('目录浏览 API 的 error 无效。')
 
   return {
@@ -394,6 +414,7 @@ export async function browseStorageAccount(accountId: string, path: string, curs
     status: data.status,
     browseId: typeof data.browseId === 'string' ? data.browseId : null,
     ...(errorMessage !== undefined ? { error: errorMessage } : {}),
+    ...(errorCode !== undefined ? { errorCode } : {}),
   }
 }
 

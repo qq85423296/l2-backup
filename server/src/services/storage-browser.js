@@ -15,6 +15,7 @@ import {
 } from './storage-common.js'
 import { assertUniquePackageName, packageName } from './resource-names.js'
 import { accountDefaultBackupDirectory, defaultBackupDirectory } from './organization-settings.js'
+import { requireDirectStorageAccount } from './cloud-workspace.js'
 
 function normalizeBrowsePath(value = '') {
   if (value === '' || value === undefined || value === null) return ''
@@ -153,10 +154,13 @@ export async function browseStorageAccount(db, auth, accountId, query = {}, serv
   }
   const config = accountConfig(account)
   let authGeneration = accountAuthGeneration(account)
-  if (account.provider !== 'local-fs') ({ generation: authGeneration } = assertCloudManualReady(db, account))
-  else if (account.provider !== 'local-fs') ({ generation: authGeneration } = assertCloudManualReady(db, account))
   if (account.provider !== 'local-fs') {
-    return browseExternalStorageDirect(db, serverConfig, account, { ...query, path: pathValue }, authGeneration)
+    // 修复：非内置外部（官方直连）账号曾以 (db, account) 误调
+    // assertCloudManualReady，既因参数不匹配导致浏览恒被拒绝，也绕过了
+    // 归属、权限与凭据版本门。统一改走 requireDirectStorageAccount 直读
+    // 会话门，与工作区/配额/回收站同口径。
+    const session = requireDirectStorageAccount(db, auth, accountId)
+    return browseExternalStorageDirect(db, serverConfig, session.account, { ...query, path: pathValue }, session.generation)
   }
   const node = singleAccountNode(db, auth, account)
   requirePermission(db, auth, 'version.read', { nodeId: node.id, accountId: account.id })
@@ -211,7 +215,7 @@ export function updateStorageBrowseForAck(db, command, body) {
     ? payload.namePath === undefined || payload.namePath === null
     : payload.namePath === expectedNamePath
   const currentGenerationMatches = account.provider === 'local-fs'
-    || accountAuthGeneration(account) === expectedGeneration
+    || (assertCloudManualReady(db, account) && accountAuthGeneration(account) === expectedGeneration)
   if (payload.browseId !== record.id || payload.accountId !== record.account_id
     || payload.path !== commandPayload.path || (payload.cursor ?? null) !== (commandPayload.cursor ?? null)
     || payload.rootRef !== commandPayload.rootRef

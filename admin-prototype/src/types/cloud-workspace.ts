@@ -17,6 +17,11 @@ export interface CloudWorkspaceQuota {
   source: string
 }
 
+export interface CloudQuotaResult {
+  quota: CloudWorkspaceQuota | null
+  checkedAt: string
+}
+
 export interface CloudWorkspaceAuthorization {
   status: CloudOperationStatus
   lastCheckedAt: string
@@ -39,7 +44,7 @@ export interface CloudBackupStats {
 
 export interface CloudWorkspace {
   account: CloudWorkspaceAccount
-  quota: CloudWorkspaceQuota
+  quota: CloudWorkspaceQuota | null
   authorization: CloudWorkspaceAuthorization
   activity: CloudWorkspaceActivity[]
   backupStats: CloudBackupStats

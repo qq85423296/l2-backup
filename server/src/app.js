@@ -51,7 +51,7 @@ import { configureStorageVault } from './services/storage-vault.js'
 import { configureDirectCloudAuth, configurePluginDirectAuth } from './services/direct-storage-auth.js'
 import { browseSourceDirectories } from './services/source-directories.js'
 import { createStorageFolder, deleteStorageFolder, getStorageFolder } from './services/storage-folders.js'
-import { createCloudDownloadUrl, getCloudWorkspace, listCloudRecycleBin } from './services/cloud-workspace.js'
+import { createCloudDownloadUrl, getCloudQuota, getCloudWorkspace, listCloudRecycleBin } from './services/cloud-workspace.js'
 import { completeStorageUpload, createStorageUploadPrepare, ensureStorageUploadSchema } from './services/storage-upload.js'
 import { ensureOrganizationSettingsSchema, getOrganizationSettings, updateOrganizationSettings } from './services/organization-settings.js'
 import { createSetupService } from './services/setup.js'
@@ -398,9 +398,19 @@ async function handleUser(req, res, requestId, db, auth, url, pathname, config) 
   if (pathname === '/api/v1/storage-providers' && req.method === 'GET') return success(res, requestId, { items: [{ type: 'local-fs', status: 'available', strongVerification: true }], nextCursor: null, hasMore: false })
   if (pathname === '/api/v1/storage-accounts' && req.method === 'POST') return success(res, requestId, userCreateStorageAccount(db, auth, await readJson(req), requestId), 201)
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/workspace$/)
-  if (match && req.method === 'GET') return success(res, requestId, await getCloudWorkspace(db, auth, match[0], requestId))
+  if (match && req.method === 'GET') {
+    return success(res, requestId, await getCloudWorkspace(db, auth, match[0], requestId, {
+      serverConfig: config,
+      // 仅 includeQuota=0 跳过上游容量；其余取值（含缺省）保持旧客户端直查兼容。
+      includeQuota: url.searchParams.get('includeQuota') !== '0',
+    }))
+  }
+  match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/quota$/)
+  if (match && req.method === 'GET') return success(res, requestId, await getCloudQuota(db, auth, match[0], requestId, config))
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/recycle-bin$/)
-  if (match && req.method === 'GET') return success(res, requestId, await listCloudRecycleBin(db, auth, match[0], Object.fromEntries(url.searchParams), requestId))
+  if (match && req.method === 'GET') {
+    return success(res, requestId, await listCloudRecycleBin(db, auth, match[0], Object.fromEntries(url.searchParams), requestId, config))
+  }
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/download-url$/)
   if (match && req.method === 'POST') return success(res, requestId, await createCloudDownloadUrl(db, auth, match[0], await readJson(req), requestId))
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/uploads\/prepare$/)
@@ -424,8 +434,16 @@ async function handleUser(req, res, requestId, db, auth, url, pathname, config) 
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/previews\/([^/]+)$/)
   if (match && req.method === 'GET') return success(res, requestId, getStoragePreview(db, auth, match[0], match[1]))
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/folders$/)
-  if (match && req.method === 'POST') return success(res, requestId, createStorageFolder(db, auth, match[0], await readJson(req), requestId), 202)
-  if (match && req.method === 'DELETE') return success(res, requestId, deleteStorageFolder(db, auth, match[0], await readJson(req), requestId), 202)
+  if (match && req.method === 'POST') {
+    return success(res, requestId, await createStorageFolder(db, auth, match[0], await readJson(req), requestId, {
+      serverConfig: config, idempotencyKey: req.headers['idempotency-key'],
+    }))
+  }
+  if (match && req.method === 'DELETE') {
+    return success(res, requestId, await deleteStorageFolder(db, auth, match[0], await readJson(req), requestId, {
+      serverConfig: config, idempotencyKey: req.headers['idempotency-key'],
+    }))
+  }
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/folders\/([^/]+)$/)
   if (match && req.method === 'GET') return success(res, requestId, getStorageFolder(db, auth, match[0], match[1]))
   match = pathMatch(pathname, /^\/api\/v1\/storage-accounts\/([^/]+)\/downloads$/)

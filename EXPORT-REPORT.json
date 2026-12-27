@@ -4,15 +4,15 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-27T04:53:39.001Z",
+  "generatedAt": "2026-12-27T11:19:51.492Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
   "providersSeparated": {
     "count": 10
   },
-  "publicFileCount": 270,
-  "privateFileCount": 507,
+  "publicFileCount": 272,
+  "privateFileCount": 509,
   "publicSourceManifest": [
     {
       "path": "admin-prototype/index.html",
@@ -22,12 +22,12 @@
     {
       "path": "admin-prototype/package-lock.json",
       "bytes": 64539,
-      "sha256": "d1f08a5047be7c119642f0c2c9d3f955aabffddf06d2ddb82fc5dcd507df668c"
+      "sha256": "d4c9a713a8c375dda5e621696b3c8f2f0f59c5d9e3b27371bd195c3c4f607ec2"
     },
     {
       "path": "admin-prototype/package.json",
       "bytes": 1355,
-      "sha256": "dc4ff51683fc3827a7fdb58d7aa254f53b831b89e2a81efdace2843def422504"
+      "sha256": "a662d404a8a6079e1a80618bd2e0d5eb9cf76c4557e165201679226e650e776b"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -181,8 +181,8 @@
     },
     {
       "path": "admin-prototype/src/services/cloud-workspace.ts",
-      "bytes": 9311,
-      "sha256": "4526329cfb690cced7ef4dc9fb42712b382c529833250bbfd0abd3f4fa9bb8a2"
+      "bytes": 16097,
+      "sha256": "1fd5aedb457ab73b8ad3064c3e15cbf4787a4b98dbe3957cb58fbfde88baed88"
     },
     {
       "path": "admin-prototype/src/services/organization.ts",
@@ -206,8 +206,8 @@
     },
     {
       "path": "admin-prototype/src/services/storage.ts",
-      "bytes": 18946,
-      "sha256": "215c40097e2cb9736b7044e5df1685db5eaaa6411f3c6b6b74fbc37b97bb0a60"
+      "bytes": 19580,
+      "sha256": "e7885d9ebe01ae954a7079ae0c2e67cda6a39f920b9ea344f304f57888b85f00"
     },
     {
       "path": "admin-prototype/src/services/updates.ts",
@@ -216,8 +216,8 @@
     },
     {
       "path": "admin-prototype/src/stores/cloudWorkspace.ts",
-      "bytes": 13196,
-      "sha256": "54862d24e89955f74747adc6652ae88ce8f88d539f8fbf33d345a44b25c3bad0"
+      "bytes": 20409,
+      "sha256": "b117b61df8896176de2270495623f2823c02b2de503965afa12329a9b8008acb"
     },
     {
       "path": "admin-prototype/src/stores/live.ts",
@@ -236,8 +236,8 @@
     },
     {
       "path": "admin-prototype/src/types/cloud-workspace.ts",
-      "bytes": 2087,
-      "sha256": "cc274349d9ae624345c5f0891a942d62f37c8da9868732a928703913304f686b"
+      "bytes": 2189,
+      "sha256": "ed939f412ca2785be425d01c9ab35f66abcf5bd6016aa6c514d2c242b9bfb5bf"
     },
     {
       "path": "admin-prototype/src/types/plugins.ts",
@@ -371,8 +371,8 @@
     },
     {
       "path": "admin-prototype/src/views/workspace/CloudWorkspacePage.vue",
-      "bytes": 49995,
-      "sha256": "bf1b330b7f95026debed4e471393953431242e79e324b0518f23e0cc765f0bd7"
+      "bytes": 59579,
+      "sha256": "a7da3c077e651f31e9237cdc24e7a06c931f1ebb914cfe873d299df6982f0072"
     },
     {
       "path": "admin-prototype/src/views/workspace/NodesPage.vue",
@@ -413,6 +413,11 @@
       "path": "admin-prototype/test/api-csrf.test.mjs",
       "bytes": 7222,
       "sha256": "5b408e3e3e9e1e9a2716a818b0076e8b22ebd632c9ce86addb2a43b1218b7baf"
+    },
+    {
+      "path": "admin-prototype/test/cloud-workspace.test.mjs",
+      "bytes": 37228,
+      "sha256": "190da2856583a5c2a2d13d2d1c914a985db0d642674c17d40c36926a6ca01a1b"
     },
     {
       "path": "admin-prototype/test/node-installer.test.mjs",
@@ -482,7 +487,7 @@
     {
       "path": "agent/package.json",
       "bytes": 1024,
-      "sha256": "4c26d896c9510eb0740ae863504e0c48f4d72e99a50d65c5fedd45776ae59dbd"
+      "sha256": "72bdf7e20bcc27c5902db3c17270edfd66c0c38a495810c7b53fb3f33a143cd4"
     },
     {
       "path": "agent/src/agent.js",
@@ -756,13 +761,13 @@
     },
     {
       "path": "server/package.json",
-      "bytes": 1758,
-      "sha256": "7136017779b6947e30ee78013189a9d7ee79f6ccf405c8c38fdc951f2e588de5"
+      "bytes": 1793,
+      "sha256": "55627b0fed3d6db6a3e23ac2501cd782f80077b8e7e77ece5f39b63a7b85cd0f"
     },
     {
       "path": "server/src/app.js",
-      "bytes": 51708,
-      "sha256": "0dab416b0d15cf8cc0fbb5a4fac968d693edcf8a3871e2dac9f059f1a4c78e5d"
+      "bytes": 52363,
+      "sha256": "8827198be51f6dea1c1f2b1e1f9fdf7656b0f5dbf41a58be9552c5c8ba6e4d04"
     },
     {
       "path": "server/src/auth.js",
@@ -886,8 +891,8 @@
     },
     {
       "path": "server/src/services/cloud-workspace.js",
-      "bytes": 19132,
-      "sha256": "2b38942a37b1bcf307d2c821859db0118aba73b5d9e22992b4a16d04e1ab08ef"
+      "bytes": 27901,
+      "sha256": "f2a91dc312e2b41815404aac35a24308bf53c83af342b7f9106f491ff0168172"
     },
     {
       "path": "server/src/services/control.js",
@@ -901,8 +906,8 @@
     },
     {
       "path": "server/src/services/direct-storage-browser.js",
-      "bytes": 2396,
-      "sha256": "d87410629f6208b50a2d414987734486191e1f8ec4d9ae72accacba6cc307baa"
+      "bytes": 17859,
+      "sha256": "d8403fcd01bf04a5ccd0a11921e3dae565763f56d37981c0bea78692986e48e1"
     },
     {
       "path": "server/src/services/idempotency.js",
@@ -1016,8 +1021,8 @@
     },
     {
       "path": "server/src/services/storage-browser.js",
-      "bytes": 15458,
-      "sha256": "1a254a255e551ff197575f55878cdaa887d18310ba752b6631833cd3033fe108"
+      "bytes": 15714,
+      "sha256": "4b921e31d50012b467258bd6db34323a9f9e9e60510e9092a38d76fda409b9f8"
     },
     {
       "path": "server/src/services/storage-common.js",
@@ -1036,8 +1041,8 @@
     },
     {
       "path": "server/src/services/storage-folders.js",
-      "bytes": 8442,
-      "sha256": "c92324d01eaa83e49e3a1f4dcaf27c61d46e6602cf8e6aff2f882d8414016eba"
+      "bytes": 24761,
+      "sha256": "a8ad326b20d07dcfb73cef3be33a7e2db029f60e8de80646cd9fa8784a1d81a5"
     },
     {
       "path": "server/src/services/storage-preview.js",
@@ -1128,6 +1133,11 @@
       "path": "server/test/crypto.test.js",
       "bytes": 3036,
       "sha256": "ec6cff36dfceb14772f4138614fdfdff43c76adeeb00307c3091e23e65a12874"
+    },
+    {
+      "path": "server/test/direct-workspace-http.test.js",
+      "bytes": 28768,
+      "sha256": "c7af3d533ccbce1a0f9058b447b3d426bc57da87fd0f24c5133f1615b50ae5c7"
     },
     {
       "path": "server/test/enrollment-recovery.test.js",
@@ -1387,14 +1397,14 @@
     },
     {
       "path": "server/src/services/cloud-workspace.js",
-      "originalSha256": "2b38942a37b1bcf307d2c821859db0118aba73b5d9e22992b4a16d04e1ab08ef",
-      "adaptedSha256": "490f2afc0b28158d2d3d99f9274afc0608c09407b0a17a4c9bb00b675b5256b5",
+      "originalSha256": "f2a91dc312e2b41815404aac35a24308bf53c83af342b7f9106f491ff0168172",
+      "adaptedSha256": "bb437730734248ee37211e2c87c77f9edbb51fc1ed7a68815dc8845263260776",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
       "path": "server/src/services/storage-browser.js",
-      "originalSha256": "1a254a255e551ff197575f55878cdaa887d18310ba752b6631833cd3033fe108",
-      "adaptedSha256": "d9a0a2bc419062dc073a3895efc8544c6a119b77271039feeb4ba8c2097b97bc",
+      "originalSha256": "4b921e31d50012b467258bd6db34323a9f9e9e60510e9092a38d76fda409b9f8",
+      "adaptedSha256": "d966076f751fa18b960a09d7c49406608b269be3f0346f8f77b3e5c3bb365c99",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1405,8 +1415,8 @@
     },
     {
       "path": "server/src/services/storage-folders.js",
-      "originalSha256": "c92324d01eaa83e49e3a1f4dcaf27c61d46e6602cf8e6aff2f882d8414016eba",
-      "adaptedSha256": "c3966d38325991cea85160fa9238494e05023d19aa8a46d1a3e0f5fa8eca4dd6",
+      "originalSha256": "a8ad326b20d07dcfb73cef3be33a7e2db029f60e8de80646cd9fa8784a1d81a5",
+      "adaptedSha256": "18ffa1c5f51d8efb701db08ea9cc78e4cd4140d4be694fe7121f27b8d41e5c33",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1441,8 +1451,8 @@
     },
     {
       "path": "server/src/app.js",
-      "originalSha256": "0dab416b0d15cf8cc0fbb5a4fac968d693edcf8a3871e2dac9f059f1a4c78e5d",
-      "adaptedSha256": "1c656c946af111c1ba16dbd4076ed055284eca0549e1af2a91f23226c880104a",
+      "originalSha256": "8827198be51f6dea1c1f2b1e1f9fdf7656b0f5dbf41a58be9552c5c8ba6e4d04",
+      "adaptedSha256": "25aaeac05a1a8b1f94f3c4a3e1ea76dd18bd15469661f46cd43f8b82b25ea35b",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1493,7 +1503,7 @@
     }
   ],
   "privateSourceManifest": {
-    "count": 503,
+    "count": 505,
     "note": "完整清单仅保存在私有仓库 EXPORT-REPORT.json"
   },
   "excludedDirectories": {
@@ -1503,16 +1513,16 @@
     }
   },
   "excludedFromPublic": {
-    "count": 929,
+    "count": 928,
     "reasons": {
-      "not-in-strict-export-allowlists": 475,
-      "private-provider-protocol-test-or-doc-snapshot": 452,
+      "not-in-strict-export-allowlists": 472,
+      "private-provider-protocol-test-or-doc-snapshot": 454,
       "sensitive-file-denied": 2
     }
   },
   "publicUnresolvedImports": [],
   "privateUnresolvedImports": {
-    "count": 401
+    "count": 406
   },
   "verification": {
     "publicUnresolvedImports": 0,
@@ -1531,11 +1541,11 @@
   "secretScan": {
     "public": {
       "status": "PASS",
-      "scannedFiles": 270,
-      "totalFiles": 270,
+      "scannedFiles": 272,
+      "totalFiles": 272,
       "findings": [],
       "reviewFindings": [],
-      "reviewedTestFixtures": 54,
+      "reviewedTestFixtures": 55,
       "reviewPolicy": "Public low-entropy test fixtures are counted; high-entropy assignments, secrets, keys, host paths and scan bypasses are fatal",
       "coverage": "UTF-8 text only; unknown, binary, oversized and symlink entries are failures rather than scan exemptions",
       "note": "Pattern scanning reduces accidental disclosure but cannot prove that every provider-specific constant or credential is safe"

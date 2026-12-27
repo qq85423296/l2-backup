@@ -1,17 +1,19 @@
-import { apiFetch } from './api'
-import { statusLabel } from '../utils/status-label'
+import { apiFetch } from './api.ts'
+import { statusLabel } from '../utils/status-label.ts'
 import type {
   CloudDownloadTarget,
+  CloudQuotaResult,
   CloudRecycleItem,
   CloudRecycleResult,
   CloudUploadCompletion,
   CloudUploadPreparation,
   CloudWorkspace,
   CloudWorkspaceActivity,
-} from '../types/cloud-workspace'
+  CloudWorkspaceQuota,
+} from '../types/cloud-workspace.ts'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function text(value: unknown, fallback = ''): string {
@@ -20,6 +22,124 @@ function text(value: unknown, fallback = ''): string {
 
 function byteCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+function parseQuota(value: unknown): CloudWorkspaceQuota | null {
+  if (!isRecord(value)) return null
+  const usedBytes = byteCount(value.usedBytes)
+  const totalBytes = byteCount(value.totalBytes)
+  const freeBytes = byteCount(value.freeBytes)
+    ?? (usedBytes !== null && totalBytes !== null ? Math.max(0, totalBytes - usedBytes) : null)
+  const usedPercent = typeof value.usedPercent === 'number' && Number.isFinite(value.usedPercent)
+    ? Math.min(100, Math.max(0, value.usedPercent))
+    : usedBytes !== null && totalBytes && totalBytes > 0 ? Math.min(100, usedBytes / totalBytes * 100) : null
+  return {
+    totalBytes,
+    usedBytes,
+    freeBytes,
+    usedPercent,
+    source: text(value.source),
+  }
+}
+
+export interface CloudWorkspaceErrorDetail {
+  message: string
+  accessError: boolean
+  accountLevel: boolean
+  capabilityUnavailable: boolean
+  timeout: boolean
+  code: string
+  status: number
+}
+
+const AUTH_CODES = new Set([
+  'UNAUTHENTICATED', 'UNAUTHORIZED', 'AUTH_REQUIRED', 'AUTH_INVALID', 'AUTH_EXPIRED',
+  'SESSION_CHANGED', 'LOGIN_REQUIRED', 'AUTH_UNAUTHORIZED', 'PROVIDER_AUTH_REQUIRED',
+])
+const FORBIDDEN_CODES = new Set([
+  'FORBIDDEN', 'PERMISSION_DENIED', 'ACCESS_DENIED', 'NO_PERMISSION',
+  'WORKSPACE_FORBIDDEN', 'RESOURCE_FORBIDDEN', 'ACCOUNT_FORBIDDEN', 'ACCOUNT_OWNER_REQUIRED',
+])
+const DISABLED_CODES = new Set([
+  'STORAGE_ACCOUNT_DISABLED', 'ACCOUNT_DISABLED', 'STORAGE_ACCOUNT_INACTIVE',
+  'ACCOUNT_INACTIVE', 'STORAGE_DISABLED', 'ACCOUNT_SUSPENDED',
+  'ACCOUNT_REVOKED', 'PROVIDER_DISABLED',
+])
+const CAPABILITY_CODES = new Set([
+  'CAPABILITY_UNAVAILABLE', 'NOT_SUPPORTED', 'UNSUPPORTED', 'NOT_IMPLEMENTED',
+])
+const ACCOUNT_LEVEL_CODES = new Set([
+  ...AUTH_CODES, ...FORBIDDEN_CODES, ...DISABLED_CODES,
+  'ACCOUNT_AUTH_REQUIRED', 'ACCOUNT_CREDENTIAL_REQUIRED', 'ACCOUNT_CONTEXT_CHANGED',
+  'ACCOUNT_DELETED', 'ACCOUNT_NOT_FOUND',
+])
+const OPERATION_LEVEL_CODES = new Set([
+  'FOLDER_NOT_EMPTY', 'DIRECTORY_NOT_EMPTY', 'NOT_EMPTY', 'FOLDER_DELETE_PROTECTED',
+  'FOLDER_NAME_INVALID', 'FOLDER_RESULT_INVALID', 'FOLDER_ACK_INVALID', 'FOLDER_ACK_MISMATCH',
+  'FOLDER_ACK_ORPHAN', 'FOLDER_NOT_FOUND', 'FOLDER_CREATE_FAILED', 'FOLDER_DELETE_FAILED',
+  'FOLDER_UNKNOWN', 'UNSAFE_PATH', 'INVALID_IDEMPOTENCY_KEY', 'IDEMPOTENCY_CONFLICT',
+  'IDEMPOTENCY_IN_FLIGHT', 'DIRECT_FOLDER_UNAVAILABLE',
+  ...CAPABILITY_CODES,
+])
+
+export function describeCloudWorkspaceError(
+  error: unknown,
+  fallback = '云盘工作区加载失败，请稍后重试。',
+): CloudWorkspaceErrorDetail {
+  const record = isRecord(error) ? error : {}
+  const status = typeof record.status === 'number' ? record.status : 0
+  const code = typeof record.code === 'string' ? record.code.toUpperCase() : ''
+  const raw = error instanceof Error
+    ? error.message
+    : typeof error === 'string'
+      ? error
+      : typeof record.message === 'string' ? record.message : ''
+  const hasChinese = /[\u3400-\u9fff]/.test(raw)
+  const timeout = ['TIMEOUT', 'ABORT_ERR', 'ETIMEDOUT'].includes(code) || /超时/.test(raw)
+  const operationDenied = OPERATION_LEVEL_CODES.has(code)
+    || code.startsWith('FOLDER_') || code.startsWith('DIRECTORY_') || code.startsWith('DIRECT_')
+  const auth = status === 401 || AUTH_CODES.has(code) || /登录.*(失效|过期)|未登录|认证失败|鉴权失败/.test(raw)
+  const forbidden = status === 403 || FORBIDDEN_CODES.has(code) || /无权|权限不足|没有权限|禁止访问/.test(raw)
+  const disabled = DISABLED_CODES.has(code)
+    || (code.includes('DISABLED') && !CAPABILITY_CODES.has(code))
+    || /停用|禁用|授权(?:已)?(?:失效|过期)|重新授权/.test(raw)
+  const accountLevel = status === 401
+    || ACCOUNT_LEVEL_CODES.has(code)
+    || (!operationDenied && (status === 403 || auth || forbidden || disabled))
+  const capabilityUnavailable = !accountLevel && (CAPABILITY_CODES.has(code) || /不支持|能力不可用|暂不提供/.test(raw))
+  const accessError = accountLevel
+  let mapped = fallback
+  if (accountLevel) {
+    if (code === 'ACCOUNT_OWNER_REQUIRED') mapped = '无权访问该存储空间，仅账号所有者可执行此操作。'
+    else if (code === 'ACCOUNT_AUTH_REQUIRED') mapped = '存储账号尚未完成有效授权，请重新授权后再试。'
+    else if (code === 'ACCOUNT_CREDENTIAL_REQUIRED') mapped = '存储账号需要重新授权凭据，请重新授权后再试。'
+    else if (code === 'ACCOUNT_CONTEXT_CHANGED') mapped = '账号授权或凭据在操作期间发生变化，请重新加载后再试。'
+    else if (code === 'ACCOUNT_DELETED') mapped = '存储空间已删除，不能再继续访问。'
+    else if (code === 'ACCOUNT_NOT_FOUND') mapped = '存储空间不存在或已不可访问。'
+    else if (code === 'PROVIDER_AUTH_REQUIRED') mapped = '云盘插件授权已失效，请重新授权后再试。'
+    else if (code === 'ACCOUNT_REVOKED') mapped = '存储账号已被吊销，不能继续访问。'
+    else if (code === 'PROVIDER_DISABLED') mapped = '该存储类型已停用并使此账号失效，请联系管理员重新开启。'
+    else if (disabled) mapped = '存储空间已停用或授权已失效，请重新授权后再试。'
+    else if (auth || code === 'ACCOUNT_CREDENTIAL_REQUIRED') mapped = '登录状态已失效，请重新登录后再试。'
+    else if (forbidden) mapped = '无权访问该存储空间，请确认账号归属与权限。'
+  } else if (timeout) mapped = '请求超时，未取得结果，请稍后重试。'
+  else if (capabilityUnavailable) mapped = '当前存储类型暂不支持该能力。'
+  else if (disabled) mapped = '存储空间已停用或授权已失效，请重新授权后再试。'
+  else if (auth) mapped = '登录状态已失效，请重新登录后再试。'
+  else if (forbidden) mapped = '无权访问该存储空间，请确认账号归属与权限。'
+  return {
+    message: hasChinese && !(accountLevel && /不支持|能力不可用|暂不提供/.test(raw)) ? raw : mapped,
+    accessError,
+    accountLevel,
+    capabilityUnavailable,
+    timeout: !accountLevel && timeout,
+    code,
+    status,
+  }
+}
+
+export function cloudWorkspaceErrorMessage(error: unknown, fallback = '云盘工作区加载失败，请稍后重试。'): string {
+  return describeCloudWorkspaceError(error, fallback).message
 }
 
 function requiredBytes(value: unknown, label: string): number {
@@ -53,17 +173,13 @@ function parseActivity(value: unknown): CloudWorkspaceActivity[] {
 }
 
 export function parseCloudWorkspace(value: unknown, accountId: string): CloudWorkspace {
-  if (!isRecord(value) || !isRecord(value.account) || !isRecord(value.quota) || !isRecord(value.authorization)) {
-    throw new Error('云盘工作区响应缺少 account、quota 或 authorization。')
+  if (!isRecord(value) || !isRecord(value.account) || !isRecord(value.authorization)) {
+    throw new Error('云盘工作区响应缺少 account 或 authorization。')
   }
   const account = value.account
-  const quota = value.quota
+  const quota = parseQuota(value.quota)
   const authorization = value.authorization
   const stats = isRecord(value.backupStats) ? value.backupStats : {}
-  const usedBytes = byteCount(quota.usedBytes)
-  const totalBytes = byteCount(quota.totalBytes)
-  const freeBytes = byteCount(quota.freeBytes)
-    ?? (usedBytes !== null && totalBytes !== null ? Math.max(0, totalBytes - usedBytes) : null)
   const activity = parseActivity(value.recentActivity ?? value.activity ?? value.activities)
   const pendingErrors = byteCount(stats.pendingErrors ?? value.pendingErrors)
     ?? activity.filter(item => ['FAILED', 'UNKNOWN'].includes(item.status.toUpperCase())).length
@@ -77,15 +193,7 @@ export function parseCloudWorkspace(value: unknown, accountId: string): CloudWor
       fixedBackupDirectory: text(account.fixedBackupDirectory, text(account.namePath, '/L2云备份')),
       status: text(account.status),
     },
-    quota: {
-      totalBytes,
-      usedBytes,
-      freeBytes,
-      usedPercent: typeof quota.usedPercent === 'number' && Number.isFinite(quota.usedPercent)
-        ? Math.min(100, Math.max(0, quota.usedPercent))
-        : usedBytes !== null && totalBytes && totalBytes > 0 ? Math.min(100, usedBytes / totalBytes * 100) : null,
-      source: text(quota.source),
-    },
+    quota,
     authorization: {
       status: text(authorization.status, 'UNKNOWN'),
       lastCheckedAt: text(authorization.lastCheckedAt, text(authorization.checkedAt)),
@@ -100,9 +208,36 @@ export function parseCloudWorkspace(value: unknown, accountId: string): CloudWor
   }
 }
 
-export async function getCloudWorkspace(accountId: string): Promise<CloudWorkspace> {
-  const data = await apiFetch<unknown>(`${accountBase(accountId)}/workspace`)
+export interface CloudWorkspaceRequestOptions {
+  includeQuota?: boolean
+  signal?: AbortSignal
+}
+
+export async function getCloudWorkspace(
+  accountId: string,
+  options: CloudWorkspaceRequestOptions = {},
+): Promise<CloudWorkspace> {
+  const query = options.includeQuota === false ? '?includeQuota=0' : ''
+  const data = await apiFetch<unknown>(`${accountBase(accountId)}/workspace${query}`, { signal: options.signal })
   return parseCloudWorkspace(data, accountId)
+}
+
+export function parseCloudQuota(value: unknown): CloudQuotaResult {
+  if (!isRecord(value)) throw new Error('容量查询响应缺少有效对象。')
+  if (value.quota === null || value.quota === undefined) {
+    return { quota: null, checkedAt: text(value.checkedAt) }
+  }
+  const quota = parseQuota(value.quota)
+  if (!quota) throw new Error('容量查询响应的 quota 无效。')
+  return { quota, checkedAt: text(value.checkedAt) }
+}
+
+export async function getCloudQuota(
+  accountId: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<CloudQuotaResult> {
+  const data = await apiFetch<unknown>(`${accountBase(accountId)}/quota`, { signal: options.signal })
+  return parseCloudQuota(data)
 }
 
 export async function listCloudRecycleBin(accountId: string, cursor = ''): Promise<CloudRecycleResult> {
@@ -140,10 +275,15 @@ export function requireHttpsDirectUrl(value: unknown, label: string): string {
   return target.href
 }
 
-export async function createCloudDownloadUrl(accountId: string, path: string): Promise<CloudDownloadTarget> {
+export async function createCloudDownloadUrl(
+  accountId: string,
+  path: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<CloudDownloadTarget> {
   const data = await apiFetch<unknown>(`${accountBase(accountId)}/download-url`, {
     method: 'POST',
     json: { path },
+    signal: options.signal,
   })
   const container = isRecord(data) && isRecord(data.download) ? data.download : data
   if (!isRecord(container)) throw new Error('下载地址响应缺少有效对象。')

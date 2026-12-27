@@ -10,11 +10,21 @@ import {
   requireEnabledAccountProvider, safeOperationError, selectOnlineNode, snapshotForAccount,
 } from './storage-common.js'
 import { isOfficialDirectProvider } from './provider-registry.js'
+import { supportsProviderCapability } from '../../../agent/src/provider-capabilities.js'
+import { directPluginFailure, openDirectStorageSession } from './direct-storage-browser.js'
 
 const COMMAND_WAIT_MS = 20_000
+const DIRECT_QUOTA_WAIT_MS = 20_000
+const DIRECT_RECYCLE_WAIT_MS = 20_000
 const MAX_DOWNLOAD_URL_TTL_MS = 5 * 60 * 1000
 const MAX_RECYCLE_ITEMS = 100
 const pendingCommands = new Map()
+
+// 直读配额允许降级为“未知”的错误：能力缺失、上游容量统计不可用或等待
+// 超时。鉴权、权限、坐标与协议错误一律如实拒绝，不得吞掉。
+const QUOTA_DEGRADE_CODES = new Set(['CAPABILITY_UNAVAILABLE', 'PROVIDER_UNAVAILABLE', 'QUOTA_TIMEOUT'])
+const DIRECT_PERMISSIONS = new Set(['version.read', 'task.manage'])
+
 
 const COMMAND_LABELS = Object.freeze({
   BACKUP_RUN: '备份执行',
@@ -56,7 +66,10 @@ function requestKey(type) {
 
 function normalizeCursor(value) {
   if (value === undefined || value === null || value === '') return null
-  if (typeof value !== 'string' || value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value)) {
+  // 严格分页校验：请求游标与回执游标同一安全字母表，未知形态一律拒绝，
+  // 不得把任意客户端文本透传给上游。
+  if (typeof value !== 'string' || value.length > 4096
+    || !/^[A-Za-z0-9_-]+$/.test(value)) {
     throw new ApiError(400, 'CURSOR_INVALID', '回收站游标格式无效')
   }
   return value
@@ -77,19 +90,11 @@ function normalizeDownloadPath(value) {
 
 function assertWorkspaceCloudReady(db, account) {
   requireEnabledAccountProvider(db, account)
-  if (account.provider === 'local-fs') {
-    throw new ApiError(400, 'PROVIDER_INVALID', '内置本地文件系统不使用凭据插件工作区')
+  if (account.provider === 'local-fs' || !isOfficialDirectProvider(account.provider)) {
+    throw new ApiError(400, 'PROVIDER_INVALID', '该操作仅适用于已授权的外部存储插件账号')
   }
-  if (!isOfficialDirectProvider(account.provider)) {
-    throw new ApiError(400, 'PROVIDER_INVALID', '该操作仅适用于已授权的云盘账号')
-  }
-  if (account.deleted_at) throw new ApiError(409, 'ACCOUNT_DELETED', '存储账号已删除，不能继续执行新操作')
-  if (!account.credential_ciphertext) {
-    throw new ApiError(409, 'ACCOUNT_CREDENTIAL_REQUIRED', '存储账号需要重新授权凭据')
-  }
-  const config = accountConfig(account)
-  const generation = accountAuthGeneration(account)
-  if (account.status !== 'active' || !account.root || account.root === '/'
+  const { config, generation } = assertCloudManualReady(db, account)
+  if (!account.root || account.root === '/'
     || typeof config.namePath !== 'string' || !config.namePath || config.namePath === '/'
     || (config.dedicatedRootRef !== undefined && config.dedicatedRootRef !== account.root)
     || (config.profile !== undefined && config.profile !== 'default') || generation < 1) {
@@ -112,6 +117,99 @@ function cloudAccount(db, auth, accountId) {
   requirePermission(db, auth, 'version.read', { nodeId: node.id })
   requirePermission(db, auth, 'version.read', { accountId: account.id })
   return { account, node, config, generation }
+}
+
+/**
+ * 控制面直读会话的统一账号门（同步）：归属、类型启用、授权固定根/凭据、
+ * 授权代次、当前凭据版本与显式权限全部通过后才返回会话坐标。与旧
+ * 节点命令门（cloudAccount）不同，它不选择任何节点：无节点或节点全部
+ * 离线时直读照常可用，且绝不回落到 Agent 命令。permission 目前仅供
+ * version.read（配额/回收站/浏览等读取）与 task.manage（目录写）。
+ */
+export function requireDirectStorageAccount(db, auth, accountId, permission = 'version.read') {
+  if (!DIRECT_PERMISSIONS.has(permission)) {
+    throw new ApiError(400, 'PERMISSION_INVALID', '直读会话仅支持 version.read 或 task.manage 权限')
+  }
+  const account = scopedActiveAccount(db, auth, accountId)
+  requireAccountOwner(account, auth)
+  requireEnabledAccountProvider(db, account)
+  const { config, generation } = assertWorkspaceCloudReady(db, account)
+  if (!Number.isSafeInteger(account.credential_version) || account.credential_version < 1) {
+    throw new ApiError(409, 'ACCOUNT_CREDENTIAL_REQUIRED', '存储账号缺少有效的当前凭据版本')
+  }
+  requirePermission(db, auth, permission, { accountId: account.id })
+  return { account, config, generation }
+}
+
+function withDirectTimeout(promise, timeoutMs, code, message) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new ApiError(504, code, message)), timeoutMs)
+    timer.unref?.()
+    promise.then(value => {
+      clearTimeout(timer)
+      resolve(value)
+    }, error => {
+      clearTimeout(timer)
+      reject(error)
+    })
+  })
+}
+
+/** 直读共享安全映射（含插件授权失效统一 409 PROVIDER_AUTH_REQUIRED）。 */
+function mapDirectError(error, fallbackCode, fallbackMessage) {
+  return directPluginFailure(error, fallbackCode, fallbackMessage)
+}
+
+/**
+ * 异步返回前复核上下文：直读等待期间账号可能被重新授权、换凭据或吊销。
+ * 复用同一授权门重读账号，授权代次、凭据版本、固定根或状态发生变化时
+ * 拒绝返回旧会话结果，避免旧授权数据回写或被当作当前结果交付。
+ */
+export function assertDirectContextUnchanged(db, auth, accountId, expected, permission) {
+  const current = requireDirectStorageAccount(db, auth, accountId, permission)
+  // 显式比对全部会话坐标：授权代次、凭据版本、根（rootRef）、固定根路径
+  // （config.namePath）、Provider、账号状态、归属（owner）与组织。管理员
+  // 会继续通过归属门，因此 owner 必须在这里显式比对；同根 ID 但根路径、
+  // 归属或 Provider 变化一律拒绝旧结果。成功与失败分支共用本复核。
+  if (current.generation !== expected.generation
+    || current.account.credential_version !== expected.account.credential_version
+    || current.account.root !== expected.account.root
+    || current.account.status !== expected.account.status
+    || current.account.provider !== expected.account.provider
+    || current.account.owner_user_id !== expected.account.owner_user_id
+    || current.account.organization_id !== expected.account.organization_id
+    || current.config.namePath !== expected.config.namePath) {
+    throw new ApiError(409, 'ACCOUNT_CONTEXT_CHANGED', '账号授权或凭据在查询期间发生变化，请重试')
+  }
+  return current
+}
+
+/**
+ * 控制面直读上游配额：经插件会话调用 storageQuota，等待有界；返回值
+ * 与旧 Agent 回执走同一 quotaResult 白名单校验。能力缺失由调用方按
+ * “未知容量”降级，其余错误如实抛出。
+ */
+async function readDirectQuota(db, auth, accountId, serverConfig, { permission = 'version.read', waitMs = DIRECT_QUOTA_WAIT_MS } = {}) {
+  const session = requireDirectStorageAccount(db, auth, accountId, permission)
+  try {
+    // 计时覆盖整个直读链路：会话打开（含 accountStatus/useAccount）与
+    // 上游配额查询都在同一有界预算内；任一步超时后不再发起后续操作。
+    const { provider, input } = await openDirectStorageSession(db, serverConfig, session.account, session.generation, {
+      waitMs, timeoutCode: 'QUOTA_TIMEOUT',
+    })
+    if (!supportsProviderCapability(provider, 'quota', 'storageQuota')) {
+      throw new ApiError(501, 'CAPABILITY_UNAVAILABLE', '当前存储插件不支持配额直读')
+    }
+    const raw = await withDirectTimeout(provider.storageQuota(input), waitMs,
+      'QUOTA_TIMEOUT', '上游容量查询超时；可在容量区域稍后重试')
+    assertDirectContextUnchanged(db, auth, accountId, session, permission)
+    return { quota: quotaResult(raw), checkedAt: nowIso() }
+  } catch (error) {
+    // 所有分支返回前复核：慢容量、出错或超时期间账号被吊销/停用/换根/
+    // 重授权时，必须以上下文变化拒绝，不得用降级掩盖失效授权。
+    assertDirectContextUnchanged(db, auth, accountId, session, permission)
+    throw error
+  }
 }
 
 function enqueueCloudCommand(db, auth, accountId, type, requestId, extra = {}, options = {}) {
@@ -366,29 +464,61 @@ function recentActivity(db, account) {
   }))
 }
 
-export async function getCloudWorkspace(db, auth, accountId, requestId, options = {}) {
-  const pending = enqueueCloudCommand(db, auth, accountId, 'STORAGE_QUOTA', requestId, {}, {
-    ...options, timeoutCode: 'QUOTA_TIMEOUT',
-  })
+/**
+ * 独立容量查询：控制面经插件直读上游配额，不再创建 Agent 命令。能力
+ * 缺失、上游统计不可用或等待超时按“未知容量”返回 quota:null（可解析
+ * 的未知值）；鉴权、权限与数据校验错误如实拒绝。
+ */
+export async function getCloudQuota(db, auth, accountId, requestId = '', serverConfig = null, { waitMs = DIRECT_QUOTA_WAIT_MS } = {}) {
+  try {
+    return await readDirectQuota(db, auth, accountId, serverConfig, { waitMs })
+  } catch (error) {
+    const mapped = mapDirectError(error, 'CLOUD_DIRECT_QUOTA_FAILED', '云盘配额直读失败')
+    if (QUOTA_DEGRADE_CODES.has(mapped.code)) {
+      return { quota: null, checkedAt: nowIso() }
+    }
+    throw mapped
+  }
+}
+
+// 旧版 1.0.12 前端默认概览要求 quota 是对象且不接受空值：容量不可用
+// （能力缺失/上游不可用/超时）时返回数值字段全为 null 的可解析未知对象，
+// 禁止伪 0。includeQuota=0 与独立 /quota 的未知值仍是 quota:null。
+const UNKNOWN_QUOTA = Object.freeze({
+  totalBytes: null, usedBytes: null, freeBytes: null, usedPercent: null, source: 'unknown',
+})
+
+/**
+ * 账号工作区概览。includeQuota=0 时返回原概览结构且 quota:null，绝不
+ * 打开插件会话、绝不请求上游容量；默认（旧客户端兼容）在上游容量不可
+ * 用时降级为 quota:null，容量可用性问题不得导致整页失败，真鉴权错误
+ * 仍如实拒绝。无节点或节点全离线不影响该接口。
+ */
+export async function getCloudWorkspace(db, auth, accountId, requestId = '', { serverConfig = null, includeQuota = true, quotaWaitMs = DIRECT_QUOTA_WAIT_MS } = {}) {
+  const { account, config } = requireDirectStorageAccount(db, auth, accountId)
   let quota = null
   let checkedAt = nowIso()
-  try {
-    const result = await pending.promise
-    quota = result.quota
-    checkedAt = result.checkedAt
-  } catch (error) {
-    if (error?.code !== 'CAPABILITY_UNAVAILABLE') throw error
-    // Quota is optional. A provider without a quota endpoint must not make the
-    // entire directory workspace fail; the frontend renders capacity unknown.
+  if (includeQuota) {
+    try {
+      const result = await readDirectQuota(db, auth, accountId, serverConfig, { waitMs: quotaWaitMs })
+      quota = result.quota
+      checkedAt = result.checkedAt
+    } catch (error) {
+      const mapped = mapDirectError(error, 'CLOUD_DIRECT_QUOTA_FAILED', '云盘配额直读失败')
+      if (!QUOTA_DEGRADE_CODES.has(mapped.code)) throw mapped
+      // Quota is optional. Capacity being slow, unsupported or unavailable must
+      // not fail the whole workspace; the old-client default overview still
+      // gets a parseable unknown object (null numeric fields, never fake 0).
+      quota = { ...UNKNOWN_QUOTA }
+    }
   }
-  const account = pending.account
   return {
     account: {
       id: account.id,
       name: account.name,
       provider: account.provider,
       type: account.provider,
-      fixedBackupDirectory: pending.config.namePath,
+      fixedBackupDirectory: config.namePath,
       status: account.status,
     },
     quota,
@@ -398,12 +528,30 @@ export async function getCloudWorkspace(db, auth, accountId, requestId, options 
   }
 }
 
-export async function listCloudRecycleBin(db, auth, accountId, query = {}, requestId = '', options = {}) {
+/**
+ * 回收站按需分页直读：控制面经插件会话调用 listRecycleBin，不创建
+ * Agent 命令。返回值沿用旧回执的 recycleResult 白名单校验（字段、分页
+ * 与 truncated 语义一致），插件错误脱敏后如实抛出，不降级。
+ */
+export async function listCloudRecycleBin(db, auth, accountId, query = {}, requestId = '', serverConfig = null, { waitMs = DIRECT_RECYCLE_WAIT_MS } = {}) {
   const cursor = normalizeCursor(query.cursor)
-  const pending = enqueueCloudCommand(db, auth, accountId, 'STORAGE_RECYCLE_LIST', requestId, { cursor }, {
-    ...options, timeoutCode: 'RECYCLE_LIST_TIMEOUT',
-  })
-  return pending.promise
+  const session = requireDirectStorageAccount(db, auth, accountId)
+  try {
+    const { provider, input } = await openDirectStorageSession(db, serverConfig, session.account, session.generation, {
+      waitMs, timeoutCode: 'RECYCLE_LIST_TIMEOUT',
+    })
+    if (!supportsProviderCapability(provider, 'recycle', 'listRecycleBin')) {
+      throw new ApiError(501, 'CAPABILITY_UNAVAILABLE', '当前存储插件不支持回收站直读')
+    }
+    const raw = await withDirectTimeout(provider.listRecycleBin({ ...input, cursor }), waitMs,
+      'RECYCLE_LIST_TIMEOUT', '回收站直读超时；请稍后重试')
+    assertDirectContextUnchanged(db, auth, accountId, session, 'version.read')
+    return recycleResult(raw)
+  } catch (error) {
+    // 失败/超时分支同样复核上下文，吊销或换授权不得被插件错误掩盖。
+    assertDirectContextUnchanged(db, auth, accountId, session, 'version.read')
+    throw mapDirectError(error, 'CLOUD_DIRECT_RECYCLE_FAILED', '云盘回收站直读失败')
+  }
 }
 
 export async function createCloudDownloadUrl(db, auth, accountId, body, requestId, options = {}) {

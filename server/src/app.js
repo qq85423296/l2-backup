@@ -153,9 +153,7 @@ export async function createControlPlane(config, { initialize = true, updateAdap
         const check = db.prepare('PRAGMA integrity_check').get()
         return success(res, requestId, { status: check.integrity_check === 'ok' ? 'ok' : 'degraded', database: check.integrity_check, version: updates.currentVersion(), time: nowIso() })
       }
-      if (pathname === '/api/v1/system/capabilities' && req.method === 'GET') {
-        return success(res, requestId, { ...CAPABILITIES, authMode: config.gatewayMode ? 'gateway' : 'password' })
-      }
+      if (pathname === '/api/v1/system/capabilities' && req.method === 'GET') return success(res, requestId, CAPABILITIES)
       if (pathname === '/api/setup/status' && req.method === 'GET') {
         assertSameOrigin(req, config.trustProxy)
         return success(res, requestId, {

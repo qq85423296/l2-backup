@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-28T13:39:27.277Z",
+  "generatedAt": "2026-12-28T13:49:48.813Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -796,8 +796,8 @@
     },
     {
       "path": "server/src/app.js",
-      "bytes": 55900,
-      "sha256": "bb0633ed51e0e49d5008ba40f5ac4709d14cae823bb0cdae99069f2dcbd48d5c"
+      "bytes": 55820,
+      "sha256": "e46b2fc41dcff4ae532925831131c3f2685dc5214404c361072689604533fb14"
     },
     {
       "path": "server/src/auth.js",
@@ -1516,8 +1516,8 @@
     },
     {
       "path": "server/src/app.js",
-      "originalSha256": "bb0633ed51e0e49d5008ba40f5ac4709d14cae823bb0cdae99069f2dcbd48d5c",
-      "adaptedSha256": "a1ce23abea50ba08a9a650ee530193c681df23c9e5314c3133eb6cd1127a48c8",
+      "originalSha256": "e46b2fc41dcff4ae532925831131c3f2685dc5214404c361072689604533fb14",
+      "adaptedSha256": "a0be7a005d64299edf9ad8821b2fbc04ef3860c5363fc3a2e1869c316987fb79",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {

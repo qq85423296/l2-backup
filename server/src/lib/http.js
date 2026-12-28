@@ -80,6 +80,36 @@ export function assertSameOrigin(req, trustProxy = false) {
   }
 }
 
+// Fallback used only after the normal same-origin check returned
+// ORIGIN_MISMATCH for a trusted gateway proxy that rewrote Host/protocol.
+// The caller has already authenticated the gateway identity and verified the
+// request's CSRF token; this only binds the external Origin to a Referer
+// inside the configured application prefix.
+export function canUseGatewayOriginFallback(req, config, auth) {
+  if (!config?.gatewayMode || !config.trustProxy || !auth?.gateway) return false
+  if (req.socket?.remoteAddress) return false
+  const method = String(req.method || '').toUpperCase()
+  if (!method || method === 'GET' || method === 'HEAD') return false
+  const prefix = String(config.gatewayPrefix || '').replace(/\/+$/, '')
+  if (!prefix || !prefix.startsWith('/') || prefix.includes('..') || prefix.includes('\0')) return false
+  const fetchSite = req.headers['sec-fetch-site']
+  if (fetchSite !== undefined && (typeof fetchSite !== 'string' || fetchSite.toLowerCase() !== 'same-origin')) return false
+  const origin = req.headers.origin
+  if (typeof origin !== 'string' || !origin) return false
+  let originUrl
+  try { originUrl = new URL(origin) } catch { return false }
+  if (!['http:', 'https:'].includes(originUrl.protocol)) return false
+  if (originUrl.username || originUrl.password || originUrl.origin !== origin) return false
+  const referer = req.headers.referer
+  if (typeof referer !== 'string' || !referer) return false
+  let refererUrl
+  try { refererUrl = new URL(referer) } catch { return false }
+  if (!['http:', 'https:'].includes(refererUrl.protocol)) return false
+  if (refererUrl.username || refererUrl.password) return false
+  if (refererUrl.origin !== originUrl.origin) return false
+  return refererUrl.pathname === prefix || refererUrl.pathname.startsWith(`${prefix}/`)
+}
+
 export function requestIp(req, trustProxy = false) {
   if (trustProxy) {
     const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()

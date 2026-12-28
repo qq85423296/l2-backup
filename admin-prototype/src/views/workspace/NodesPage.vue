@@ -23,6 +23,7 @@ import {
 } from '../../utils/node-installer'
 import { statusLabel } from '../../utils/status-label'
 import { formatBytes, formatDateTime } from '../../utils/format'
+import { appRootUrl } from '../../utils/app-path.ts'
 
 type CreateNodeResponse = { node: { id: string }; enrollmentToken: string }
 type ResourceDeletion = {
@@ -81,7 +82,7 @@ const demoToken = 'DEMO-ENROLL-7f2a91c4-ONLY-ONCE'
 
 const installCommand = computed(() => {
   if (!isRealMode) return 'curl -fsSL https://backup.example.cn/agent-install.sh | sudo bash'
-  return buildNodeInstallCommand(window.location.origin, {
+  return buildNodeInstallCommand(appRootUrl(window.location.origin), {
     nodeId: realCreatedNodeId.value,
     name: newNode.name.trim(),
     allowRoot: newNode.allowRoot.trim(),

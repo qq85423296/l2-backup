@@ -140,7 +140,7 @@ async function validatePasswordDemo() {
 
 function openRevoke(session: SessionItem) {
   if (session.current) {
-    mockInfo('当前会话不可从此列表撤销；本原型不会提供当前会话自撤销操作')
+    mockInfo(isRealMode ? '当前会话不可从此列表撤销，请使用退出登录结束当前会话。' : '当前会话不可从此列表撤销；本原型不会提供当前会话自撤销操作')
     return
   }
   revokeTarget.value = session

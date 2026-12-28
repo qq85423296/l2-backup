@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { loadConfig } from '../src/config.js'
 import { createControlPlane } from '../src/app.js'
-import { assertGatewayTransport } from '../src/services/gateway.js'
+import { assertGatewayTransport, parseGatewayIdentity } from '../src/services/gateway.js'
 
 function listenUnix(server, socketPath) {
   return new Promise((resolve, reject) => {
@@ -290,4 +290,342 @@ test('网关模式拒绝邮箱密码登录和初始化写入', async t => {
   })
   assert.equal(demoted.status, 200)
   assert.equal(demoted.body.data.user.role, 'user')
+})
+
+test('网关模式静态页与子路由允许同源嵌入，独立部署默认与白名单保持原状', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'l2-gateway-static-'))
+  const apps = []
+  const publicDir = path.join(directory, 'public')
+  const repository = path.join(directory, 'repository')
+  fs.mkdirSync(path.join(publicDir, 'assets'), { recursive: true })
+  fs.mkdirSync(repository)
+  fs.writeFileSync(path.join(publicDir, 'index.html'), '<!doctype html><title>网关静态页</title>')
+  fs.writeFileSync(path.join(publicDir, 'assets', 'app.js'), 'console.log("gateway-static")')
+  t.after(async () => {
+    for (const app of apps) await app.close().catch(() => {})
+    fs.rmSync(directory, { recursive: true, force: true })
+  })
+  const commonEnv = {
+    BOOTSTRAP_AGENT_TOKEN: 'gateway-static-bootstrap-token-1234567890',
+    BOOTSTRAP_SOURCE_ROOTS: directory,
+    BOOTSTRAP_REPOSITORY_ROOT: repository,
+    BOOTSTRAP_NODE_ID: 'local-agent',
+    SCHEDULER_INTERVAL_MS: '3600000',
+    COOKIE_SECURE: 'false',
+    CONTROL_BACKUP_KEY: '44'.repeat(32),
+    L2_PLUGIN_DIR: path.join(directory, 'plugins'),
+    PUBLIC_DIR: publicDir,
+  }
+
+  const gatewaySocket = abstractSocket('l2-static-gateway')
+  const gatewayConfig = loadConfig({
+    ...commonEnv,
+    CONTROL_DB_PATH: path.join(directory, 'gateway.db'),
+    L2_GATEWAY_MODE: 'true',
+    L2_GATEWAY_SOCKET: gatewaySocket,
+    L2_GATEWAY_PREFIX: '/app/l2-backup',
+    L2_GATEWAY_API_SOCKET: abstractSocket('l2-static-api'),
+    L2_GATEWAY_REFRESH_INTERVAL_MS: '3600000',
+  })
+  const gatewayApp = await createControlPlane(gatewayConfig)
+  apps.push(gatewayApp)
+  await listenUnix(gatewayApp.server, gatewaySocket)
+  for (const route of ['/app/l2-backup/', '/app/l2-backup/app/tasks', '/app/l2-backup/assets/app.js']) {
+    const response = await unixRequest(gatewaySocket, 'GET', route, { headers: { accept: 'text/html' } })
+    assert.equal(response.status, 200)
+    if (route.endsWith('app.js')) assert.match(response.text, /gateway-static/)
+    else assert.match(response.text, /网关静态页/)
+    assert.equal(response.headers['content-security-policy'], "frame-ancestors 'self'")
+    assert.equal(response.headers['x-frame-options'], 'SAMEORIGIN')
+  }
+  const gatewayApi = await unixRequest(gatewaySocket, 'GET', '/app/l2-backup/health/live')
+  assert.equal(gatewayApi.status, 200)
+  assert.equal(gatewayApi.headers['x-frame-options'], 'DENY')
+
+  const standaloneSocket = abstractSocket('l2-static-standalone')
+  const standaloneConfig = loadConfig({
+    ...commonEnv,
+    CONTROL_DB_PATH: path.join(directory, 'standalone.db'),
+    ADMIN_EMAIL: 'admin@example.test',
+    ADMIN_PASSWORD: 'test-only-admin-password-987654',
+  })
+  const standaloneApp = await createControlPlane(standaloneConfig)
+  apps.push(standaloneApp)
+  await listenUnix(standaloneApp.server, standaloneSocket)
+  for (const route of ['/', '/app/tasks', '/assets/app.js']) {
+    const response = await unixRequest(standaloneSocket, 'GET', route, { headers: { accept: 'text/html' } })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers['content-security-policy'], "frame-ancestors 'none'")
+    assert.equal(response.headers['x-frame-options'], 'DENY')
+  }
+
+  const whitelistSocket = abstractSocket('l2-static-whitelist')
+  const whitelistConfig = loadConfig({
+    ...commonEnv,
+    CONTROL_DB_PATH: path.join(directory, 'whitelist.db'),
+    ADMIN_EMAIL: 'admin@example.test',
+    ADMIN_PASSWORD: 'test-only-admin-password-987654',
+    CONTROL_FRAME_ANCESTORS: 'http://192.168.0.154:3080',
+  })
+  const whitelistApp = await createControlPlane(whitelistConfig)
+  apps.push(whitelistApp)
+  await listenUnix(whitelistApp.server, whitelistSocket)
+  const whitelistPage = await unixRequest(whitelistSocket, 'GET', '/app/tasks', { headers: { accept: 'text/html' } })
+  assert.equal(whitelistPage.status, 200)
+  assert.equal(whitelistPage.headers['content-security-policy'], "frame-ancestors 'self' http://192.168.0.154:3080")
+  assert.equal(whitelistPage.headers['x-frame-options'], undefined)
+})
+
+test('网关用户名按 UTF-8 解码并保留严格身份校验', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'l2-gateway-utf8-'))
+  const gatewaySocket = abstractSocket('l2-gateway-utf8')
+  const config = loadConfig({
+    CONTROL_DB_PATH: path.join(directory, 'control.db'),
+    BOOTSTRAP_AGENT_TOKEN: 'gateway-utf8-bootstrap-token-1234567890',
+    BOOTSTRAP_SOURCE_ROOTS: directory,
+    BOOTSTRAP_REPOSITORY_ROOT: path.join(directory, 'repository'),
+    BOOTSTRAP_NODE_ID: 'local-agent',
+    SCHEDULER_INTERVAL_MS: '3600000',
+    COOKIE_SECURE: 'false',
+    CONTROL_BACKUP_KEY: '55'.repeat(32),
+    L2_PLUGIN_DIR: path.join(directory, 'plugins'),
+    L2_GATEWAY_MODE: 'true',
+    L2_GATEWAY_SOCKET: gatewaySocket,
+    L2_GATEWAY_API_SOCKET: abstractSocket('l2-api-utf8'),
+    L2_GATEWAY_REFRESH_INTERVAL_MS: '3600000',
+  })
+  const app = await createControlPlane(config)
+  await listenUnix(app.server, gatewaySocket)
+  t.after(async () => {
+    await app.close().catch(() => {})
+    fs.rmSync(directory, { recursive: true, force: true })
+  })
+  const encodeHeader = value => Buffer.from(value, 'utf8').toString('latin1')
+  const route = '/api/v1/auth/me'
+  for (const [index, name] of ['张', '张三', '中'.repeat(200)].entries()) {
+    const uid = 3000 + index
+    const me = await unixRequest(gatewaySocket, 'GET', route, { headers: identity(uid, encodeHeader(name)) })
+    assert.equal(me.status, 200)
+    assert.equal(me.body.data.user.name, name)
+    assert.equal(me.body.data.user.role, 'user')
+    const stored = app.db.prepare('SELECT name FROM users WHERE email=?').get(`gateway-${uid}@gateway.local`)
+    assert.equal(stored.name, name)
+  }
+
+  const invalidCases = [
+    [identity(4000, encodeHeader('张\u0085三')), 'GATEWAY_IDENTITY_INVALID'],
+    [identity(4001, Buffer.from([0xc3, 0x28]).toString('latin1')), 'GATEWAY_IDENTITY_INVALID'],
+    [identity(4002, 'a'.repeat(201)), 'GATEWAY_IDENTITY_INVALID'],
+    [identity(4003, encodeHeader('中'.repeat(201))), 'GATEWAY_IDENTITY_INVALID'],
+    [identity('0100', 'alice'), 'GATEWAY_IDENTITY_REQUIRED'],
+    [identity(0, 'alice'), 'GATEWAY_IDENTITY_REQUIRED'],
+    [identity('9'.repeat(17), 'alice'), 'GATEWAY_IDENTITY_REQUIRED'],
+    [{ ...identity(4004, 'alice'), 'x-gateway-admin': 'yes' }, 'GATEWAY_IDENTITY_INVALID'],
+  ]
+  for (const [headers, code] of invalidCases) {
+    const response = await unixRequest(gatewaySocket, 'GET', route, { headers })
+    assert.equal(response.status, 401)
+    assert.equal(response.body.code, code)
+  }
+  assert.throws(() => parseGatewayIdentity({ headers: {
+    [config.gatewayUidHeader]: '5000',
+    [config.gatewayUsernameHeader]: '张\u0001三',
+    [config.gatewayAdminHeader]: 'false',
+  } }, config), error => error.code === 'GATEWAY_IDENTITY_INVALID')
+  assert.throws(() => parseGatewayIdentity({ headers: {
+    [config.gatewayUidHeader]: '5000',
+    [config.gatewayUsernameHeader]: ['张三', '李四'],
+    [config.gatewayAdminHeader]: 'false',
+  } }, config), error => error.code === 'GATEWAY_IDENTITY_INVALID')
+})
+
+
+test('网关受信代理改写 Host/协议后仅对前缀内同源引用和有效 CSRF 放行写请求', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'l2-gateway-origin-'))
+  const repository = path.join(directory, 'repository')
+  fs.mkdirSync(repository)
+  const gatewaySocket = abstractSocket('l2-origin-gateway')
+  const apiSocket = abstractSocket('l2-origin-api')
+  const token = 'gateway-origin-token-1234567890'
+  const apiServer = http.createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(403, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ code: 403, msg: 'denied', data: null }))
+      return
+    }
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    let body = {}
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { /* invalid request handled below */ }
+    let data = []
+    if (body.req === 'folders.list') data = { paths: [] }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ reqId: body.reqId, code: 0, msg: '', data }))
+  })
+  await listenUnix(apiServer, apiSocket)
+  const previousToken = process.env.L2_GATEWAY_API_TOKEN
+  process.env.L2_GATEWAY_API_TOKEN = token
+  const config = loadConfig({
+    CONTROL_DB_PATH: path.join(directory, 'control.db'),
+    BOOTSTRAP_AGENT_TOKEN: 'gateway-origin-bootstrap-token-1234567890',
+    BOOTSTRAP_SOURCE_ROOTS: directory,
+    BOOTSTRAP_REPOSITORY_ROOT: repository,
+    BOOTSTRAP_NODE_ID: 'local-agent',
+    SCHEDULER_INTERVAL_MS: '3600000',
+    COOKIE_SECURE: 'false',
+    TRUST_PROXY: 'true',
+    CONTROL_BACKUP_KEY: '66'.repeat(32),
+    L2_PLUGIN_DIR: path.join(directory, 'plugins'),
+    L2_GATEWAY_MODE: 'true',
+    L2_GATEWAY_SOCKET: gatewaySocket,
+    L2_GATEWAY_PREFIX: '/app/l2-backup',
+    L2_GATEWAY_API_SOCKET: apiSocket,
+    L2_GATEWAY_REFRESH_INTERVAL_MS: '3600000',
+    L2_GATEWAY_APP_NAME: 'l2-backup-test',
+  })
+  const app = await createControlPlane(config)
+  await listenUnix(app.server, gatewaySocket)
+  t.after(async () => {
+    await app.close().catch(() => {})
+    await closeServer(apiServer)
+    if (previousToken === undefined) delete process.env.L2_GATEWAY_API_TOKEN
+    else process.env.L2_GATEWAY_API_TOKEN = previousToken
+    fs.rmSync(directory, { recursive: true, force: true })
+  })
+  const route = '/app/l2-backup/api/v1'
+  const externalOrigin = 'http://192.0.2.10:5666'
+  const externalReferer = `${externalOrigin}/app/l2-backup/app/tasks?refresh=1`
+  const me = await unixRequest(gatewaySocket, 'GET', `${route}/auth/me`, { headers: identity(1000, 'alice') })
+  assert.equal(me.status, 200)
+  const csrf = me.body.data.csrfToken
+  assert.ok(csrf)
+  const proxyHeaders = {
+    host: 'internal-app:18581',
+    'x-forwarded-proto': 'https',
+    ...identity(1000, 'alice'),
+    'x-csrf-token': csrf,
+  }
+  const refresh = headers => unixRequest(gatewaySocket, 'POST', `${route}/gateway/directories`, { headers, body: {} })
+
+  const accepted = await refresh({ ...proxyHeaders, origin: externalOrigin, referer: externalReferer })
+  assert.equal(accepted.status, 200)
+  assert.deepEqual(accepted.body.data.items, [])
+  const acceptedExactPrefix = await refresh({ ...proxyHeaders, origin: externalOrigin, referer: `${externalOrigin}/app/l2-backup` })
+  assert.equal(acceptedExactPrefix.status, 200)
+  const acceptedSameOriginMetadata = await refresh({
+    ...proxyHeaders, origin: externalOrigin, referer: externalReferer, 'sec-fetch-site': 'same-origin',
+  })
+  assert.equal(acceptedSameOriginMetadata.status, 200)
+
+  const { 'x-csrf-token': _csrf, ...headersWithoutCsrf } = proxyHeaders
+  const userInfoOrigin = new URL(externalOrigin)
+  userInfoOrigin.username = 'synthetic'
+  const rejected = [
+    ['只给 Origin', { ...proxyHeaders, origin: externalOrigin }, 403, 'ORIGIN_MISMATCH'],
+    ['缺少 CSRF', { ...headersWithoutCsrf, origin: externalOrigin, referer: externalReferer }, 403, 'CSRF_INVALID'],
+    ['错误 CSRF', { ...proxyHeaders, origin: externalOrigin, referer: externalReferer, 'x-csrf-token': 'wrong-token' }, 403, 'CSRF_INVALID'],
+    ['跨站 Fetch Metadata', { ...proxyHeaders, origin: externalOrigin, referer: externalReferer, 'sec-fetch-site': 'cross-site' }, 403, 'CROSS_SITE_REQUEST'],
+    ['同站但非 same-origin', { ...proxyHeaders, origin: externalOrigin, referer: externalReferer, 'sec-fetch-site': 'same-site' }, 403, 'CROSS_SITE_REQUEST'],
+    ['引用为外站', { ...proxyHeaders, origin: externalOrigin, referer: 'http://evil.example/app/l2-backup/app/tasks' }, 403, 'ORIGIN_MISMATCH'],
+    ['引用为根路径', { ...proxyHeaders, origin: externalOrigin, referer: `${externalOrigin}/` }, 403, 'ORIGIN_MISMATCH'],
+    ['引用为相邻前缀', { ...proxyHeaders, origin: externalOrigin, referer: `${externalOrigin}/app/l2-backup2/app/tasks` }, 403, 'ORIGIN_MISMATCH'],
+    ['引用为前缀子串', { ...proxyHeaders, origin: externalOrigin, referer: `${externalOrigin}/app/l2-backup-evil/app/tasks` }, 403, 'ORIGIN_MISMATCH'],
+    ['引用为不同端口', { ...proxyHeaders, origin: externalOrigin, referer: `${externalOrigin.replace(':5666', ':5667')}/app/l2-backup/app/tasks` }, 403, 'ORIGIN_MISMATCH'],
+    ['引用为不同协议', { ...proxyHeaders, origin: externalOrigin, referer: `https://192.0.2.10:5666/app/l2-backup/app/tasks` }, 403, 'ORIGIN_MISMATCH'],
+    ['引用为非法 URL', { ...proxyHeaders, origin: externalOrigin, referer: 'http://[::1' }, 403, 'ORIGIN_MISMATCH'],
+    ['非法 Origin', { ...proxyHeaders, origin: 'not-a-url', referer: externalReferer }, 403, 'INVALID_ORIGIN'],
+    ['Origin 带凭据', { ...proxyHeaders, origin: userInfoOrigin.href.slice(0, -1), referer: externalReferer }, 403, 'ORIGIN_MISMATCH'],
+    ['Origin 非规范形式', { ...proxyHeaders, origin: `${externalOrigin}/`, referer: externalReferer }, 403, 'ORIGIN_MISMATCH'],
+    ['Origin 为其他协议', { ...proxyHeaders, origin: 'ftp://192.0.2.10:5666', referer: externalReferer }, 403, 'ORIGIN_MISMATCH'],
+  ]
+  for (const [name, headers, status, code] of rejected) {
+    const response = await refresh(headers)
+    assert.equal(response.status, status, name)
+    assert.equal(response.body.code, code, name)
+  }
+})
+
+test('网关 Origin 兜底不适用于非受信代理、空前缀与独立部署', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'l2-gateway-origin-boundary-'))
+  const apps = []
+  t.after(async () => {
+    for (const app of apps) await app.close().catch(() => {})
+    fs.rmSync(directory, { recursive: true, force: true })
+  })
+  const commonEnv = {
+    BOOTSTRAP_AGENT_TOKEN: 'gateway-origin-boundary-token-1234567890',
+    BOOTSTRAP_SOURCE_ROOTS: directory,
+    BOOTSTRAP_REPOSITORY_ROOT: path.join(directory, 'repository'),
+    BOOTSTRAP_NODE_ID: 'local-agent',
+    SCHEDULER_INTERVAL_MS: '3600000',
+    COOKIE_SECURE: 'false',
+    CONTROL_BACKUP_KEY: '77'.repeat(32),
+    L2_PLUGIN_DIR: path.join(directory, 'plugins'),
+  }
+  const probeHeaders = csrf => ({
+    host: 'internal-app:18581',
+    'x-forwarded-proto': 'https',
+    ...identity(1000, 'alice'),
+    ...(csrf ? { 'x-csrf-token': csrf } : {}),
+    origin: 'http://192.0.2.10:5666',
+    referer: 'http://192.0.2.10:5666/app/l2-backup/app/tasks',
+  })
+
+  const untrustedSocket = abstractSocket('l2-origin-untrusted')
+  const untrusted = await createControlPlane(loadConfig({
+    ...commonEnv,
+    CONTROL_DB_PATH: path.join(directory, 'untrusted.db'),
+    TRUST_PROXY: 'false',
+    L2_GATEWAY_MODE: 'true',
+    L2_GATEWAY_SOCKET: untrustedSocket,
+    L2_GATEWAY_PREFIX: '/app/l2-backup',
+    L2_GATEWAY_API_SOCKET: abstractSocket('l2-origin-untrusted-api'),
+    L2_GATEWAY_REFRESH_INTERVAL_MS: '3600000',
+  }))
+  apps.push(untrusted)
+  await listenUnix(untrusted.server, untrustedSocket)
+  const untrustedMe = await unixRequest(untrustedSocket, 'GET', '/app/l2-backup/api/v1/auth/me', { headers: identity(1000, 'alice') })
+  assert.equal(untrustedMe.status, 200)
+  const untrustedWrite = await unixRequest(untrustedSocket, 'POST', '/app/l2-backup/api/v1/gateway/directories', {
+    headers: probeHeaders(untrustedMe.body.data.csrfToken), body: {},
+  })
+  assert.equal(untrustedWrite.status, 403)
+  assert.equal(untrustedWrite.body.code, 'ORIGIN_MISMATCH')
+
+  const emptyPrefixSocket = abstractSocket('l2-origin-empty-prefix')
+  const emptyPrefix = await createControlPlane(loadConfig({
+    ...commonEnv,
+    CONTROL_DB_PATH: path.join(directory, 'empty-prefix.db'),
+    TRUST_PROXY: 'true',
+    L2_GATEWAY_MODE: 'true',
+    L2_GATEWAY_SOCKET: emptyPrefixSocket,
+    L2_GATEWAY_API_SOCKET: abstractSocket('l2-origin-empty-prefix-api'),
+    L2_GATEWAY_REFRESH_INTERVAL_MS: '3600000',
+  }))
+  apps.push(emptyPrefix)
+  await listenUnix(emptyPrefix.server, emptyPrefixSocket)
+  const emptyPrefixMe = await unixRequest(emptyPrefixSocket, 'GET', '/api/v1/auth/me', { headers: identity(1000, 'alice') })
+  assert.equal(emptyPrefixMe.status, 200)
+  const emptyPrefixWrite = await unixRequest(emptyPrefixSocket, 'POST', '/api/v1/gateway/directories', {
+    headers: probeHeaders(emptyPrefixMe.body.data.csrfToken), body: {},
+  })
+  assert.equal(emptyPrefixWrite.status, 403)
+  assert.equal(emptyPrefixWrite.body.code, 'ORIGIN_MISMATCH')
+
+  const standaloneSocket = abstractSocket('l2-origin-standalone')
+  const standalone = await createControlPlane(loadConfig({
+    ...commonEnv,
+    CONTROL_DB_PATH: path.join(directory, 'standalone.db'),
+    TRUST_PROXY: 'true',
+    L2_GATEWAY_PREFIX: '/app/l2-backup',
+    ADMIN_EMAIL: 'admin@example.test',
+    ADMIN_PASSWORD: 'test-only-admin-password-987654',
+  }))
+  apps.push(standalone)
+  await listenUnix(standalone.server, standaloneSocket)
+  const standaloneLogin = await unixRequest(standaloneSocket, 'POST', '/app/l2-backup/api/v1/auth/login', {
+    headers: probeHeaders(''), body: { email: 'admin@example.test', password: 'test-only-admin-password-987654' },
+  })
+  assert.equal(standaloneLogin.status, 403)
+  assert.equal(standaloneLogin.body.code, 'ORIGIN_MISMATCH')
 })

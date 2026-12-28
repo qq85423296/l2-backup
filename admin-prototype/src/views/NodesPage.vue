@@ -23,6 +23,7 @@ import { copyText, mockInfo, mockSuccess } from '../utils/prototype'
 import { isRealMode } from '../config/runtime'
 import { apiFetch } from '../services/api'
 import { createRequestId } from '../utils/id'
+import { appRootUrl } from '../utils/app-path.ts'
 import {
   buildNodeInstallCommand,
   parseInstallationLogs,
@@ -159,7 +160,7 @@ const installCommand = computed(() => {
   if (!isRealMode) {
     return `curl -fsSL https://backup-center.demo.local/api/agent-installer/install.sh | sudo bash -s -- --server https://backup-center.demo.local --node-id demo-node --name ${shellQuote(wizard.name || 'DEMO-未命名节点')} --token DEMO-ENROLL`
   }
-  return buildNodeInstallCommand(window.location.origin, {
+  return buildNodeInstallCommand(appRootUrl(window.location.origin), {
     nodeId: wizard.createdNodeId,
     name: wizard.name.trim(),
     allowRoot: wizard.allowRoot.trim(),

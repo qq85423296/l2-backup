@@ -5,7 +5,7 @@ import { closeDatabase, ensureCoreCompatibilitySchema, nowIso, openDatabase } fr
 import { bootstrap } from './bootstrap.js'
 import { authenticate, checkRateLimit, login, logout, requireCsrf } from './auth.js'
 import { ApiError } from './lib/errors.js'
-import { assertSameOrigin, clearSessionCookie, errorResponse, pathMatch, readJson, requestIp, sessionCookie, success } from './lib/http.js'
+import { assertSameOrigin, canUseGatewayOriginFallback, clearSessionCookie, errorResponse, pathMatch, readJson, requestIp, sessionCookie, success } from './lib/http.js'
 import { sha256 } from './lib/crypto.js'
 import { requireAdmin, requireWrite, scopedAccount, scopedRestore, scopedRun, scopedTask, scopedVersion } from './policy.js'
 import { ensureAccessControl, requirePermission } from './services/access-control.js'
@@ -185,7 +185,18 @@ export async function createControlPlane(config, { initialize = true, updateAdap
       if (pathname.startsWith('/api/agent-installer/')) throw new ApiError(404, 'NOT_FOUND', '安装接口不存在')
       if (pathname.startsWith('/api/agent/v1/')) return await handleAgent(req, res, requestId, db, config, url, pathname)
       if (pathname.startsWith('/api/')) {
-        if (!['GET', 'HEAD'].includes(req.method)) assertSameOrigin(req, config.trustProxy)
+        const mutating = !['GET', 'HEAD'].includes(req.method)
+        let deferredOriginError = null
+        if (mutating) {
+          try {
+            assertSameOrigin(req, config.trustProxy)
+          } catch (error) {
+            const fallbackEligible = config.gatewayMode && config.trustProxy && Boolean(config.gatewayPrefix)
+              && pathname !== '/api/v1/auth/login'
+            if (!fallbackEligible || !(error instanceof ApiError) || error.code !== 'ORIGIN_MISMATCH') throw error
+            deferredOriginError = error
+          }
+        }
         if (pathname === '/api/v1/auth/login' && req.method === 'POST') {
           if (config.gatewayMode) throw new ApiError(403, 'GATEWAY_AUTH_ONLY', '网关版本通过统一网关识别身份，不启用邮箱密码登录')
           const body = await readJson(req)
@@ -198,9 +209,15 @@ export async function createControlPlane(config, { initialize = true, updateAdap
         if (pathname === '/api/v1/version' && req.method === 'GET') {
           return success(res, requestId, { version: updates.currentVersion(), githubUrl: config.updateGithubUrl || 'https://github.com/qq85423296/l2-backup', giteeUrl: 'https://gitee.com/zhpjuyun/l2-backup' })
         }
-        const auth = config.gatewayMode ? authenticateGateway(db, req, config) : authenticate(db, req, config)
-        const mutating = !['GET', 'HEAD'].includes(req.method)
+        let auth
+        try {
+          auth = config.gatewayMode ? authenticateGateway(db, req, config) : authenticate(db, req, config)
+        } catch (error) {
+          if (deferredOriginError) throw deferredOriginError
+          throw error
+        }
         if (mutating) requireCsrf(auth, req)
+        if (deferredOriginError && !canUseGatewayOriginFallback(req, config, auth)) throw deferredOriginError
         if (pathname === '/api/v1/auth/me' && req.method === 'GET') return success(res, requestId, { user: auth.user, csrfToken: auth.csrfToken })
         if (pathname === '/api/v1/auth/logout' && req.method === 'POST') {
           logout(db, auth)
@@ -382,7 +399,7 @@ export async function createControlPlane(config, { initialize = true, updateAdap
         return await handleUser(req, res, requestId, db, auth, url, pathname, config)
       }
       if (pathname === '/installers' || pathname.startsWith('/installers/')) throw new ApiError(404, 'NOT_FOUND', '资源不存在')
-      if (await serveStatic(req, res, config.publicDir, req.url, config.frameAncestors)) return
+      if (await serveStatic(req, res, config.publicDir, req.url, config.frameAncestors, { allowSameOrigin: config.gatewayMode })) return
       throw new ApiError(404, 'NOT_FOUND', '资源不存在')
     } catch (error) {
       if (!res.headersSent) errorResponse(res, requestId, error)

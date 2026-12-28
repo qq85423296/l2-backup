@@ -22,15 +22,36 @@ function gatewayIdentityError(code, message) {
   return new ApiError(401, code, message)
 }
 
-function headerValue(req, name) {
+function rawHeaderValue(req, name) {
   const value = req.headers[name]
   if (Array.isArray(value)) throw gatewayIdentityError('GATEWAY_IDENTITY_INVALID', '网关身份头不能重复')
-  return typeof value === 'string' ? value.trim() : ''
+  return typeof value === 'string' ? value : ''
+}
+
+function headerValue(req, name) {
+  return rawHeaderValue(req, name).trim()
+}
+
+function decodeHeaderUtf8(raw) {
+  if (!raw) return ''
+  let hasHighByte = false
+  for (let index = 0; index < raw.length; index += 1) {
+    const code = raw.charCodeAt(index)
+    if (code > 0xff) return raw.trim()
+    if (code >= 0x80) hasHighByte = true
+  }
+  if (!hasHighByte) return raw.trim()
+  const bytes = Buffer.from(raw, 'latin1')
+  const decoded = bytes.toString('utf8')
+  if (!Buffer.from(decoded, 'utf8').equals(bytes)) {
+    throw gatewayIdentityError('GATEWAY_IDENTITY_INVALID', '网关用户名称无效')
+  }
+  return decoded.trim()
 }
 
 export function parseGatewayIdentity(req, config) {
   const uid = headerValue(req, config.gatewayUidHeader)
-  const username = headerValue(req, config.gatewayUsernameHeader)
+  const username = decodeHeaderUtf8(rawHeaderValue(req, config.gatewayUsernameHeader))
   const admin = headerValue(req, config.gatewayAdminHeader).toLowerCase()
   if (!uid || !SAFE_UID.test(uid)) throw gatewayIdentityError('GATEWAY_IDENTITY_REQUIRED', '缺少有效的网关用户身份')
   if (!username || username.length > 200 || CONTROL.test(username)) {

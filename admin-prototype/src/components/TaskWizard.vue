@@ -531,7 +531,7 @@ async function createTask() {
           <div class="description-item"><dt>目标</dt><dd>{{ selectedAccount?.name }}<br><code>{{ targetPath }}</code></dd></div><div class="description-item"><dt>最低核验</dt><dd>{{ form.verification }}</dd></div>
           <div class="description-item"><dt>打包与加密</dt><dd data-testid="task-package-review">{{ packageSummary }}</dd></div><div class="description-item"><dt>保留</dt><dd>最近 {{ form.keepLast }} 份，至少 {{ form.minDays }} 天</dd></div>
         </dl>
-        <ElAlert title="创建后仍需区分：中心配置已保存、节点配置已应用、运行实际使用。原型不会自动把这三个状态合并为成功。" type="info" :closable="false" show-icon />
+        <ElAlert :title="isRealMode ? '创建后仍需区分：中心配置已保存、节点配置已应用、运行实际使用；不会自动把这三个状态合并为成功。' : '创建后仍需区分：中心配置已保存、节点配置已应用、运行实际使用。原型不会自动把这三个状态合并为成功。'" type="info" :closable="false" show-icon />
       </section>
     </div>
 

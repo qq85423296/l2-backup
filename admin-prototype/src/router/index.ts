@@ -5,7 +5,8 @@ import { getSetupStatus } from '../services/setup'
 import { resolveSetupRedirect } from './setup'
 
 const router = createRouter({
-  history: createWebHistory(),
+  // 构建注入的基路径：独立根部署为 "/"，子路径部署时路由自动位于基路径之下。
+  history: createWebHistory(import.meta.env.BASE_URL),
   scrollBehavior: () => ({ top: 0 }),
   routes: [
     { path: '/', redirect: '/login' },

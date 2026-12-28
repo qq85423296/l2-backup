@@ -1,3 +1,5 @@
+import { currentAppBase, joinAppPath, stripAppBase } from '../utils/app-path.ts'
+
 export const AUTH_UNAUTHORIZED_EVENT = 'backup-center:unauthorized'
 
 let csrfToken = ''
@@ -41,6 +43,8 @@ export interface ApiFetchOptions extends Omit<RequestInit, 'body'> {
   csrf?: boolean
   /** Retry a mutation once after refreshing a rejected session CSRF token. */
   retryCsrf?: boolean
+  /** 应用基路径覆盖（用于子路径部署回归）；缺省使用构建注入的应用基路径。 */
+  baseUrl?: string
 }
 
 interface ApiEnvelope {
@@ -86,10 +90,10 @@ function authenticatedSessionFrom(data: unknown) {
 }
 
 let csrfRefresh: Promise<ReturnType<typeof authenticatedSessionFrom>> | null = null
-async function refreshCsrfSession() {
+async function refreshCsrfSession(baseUrl: string) {
   csrfRefresh ??= (async () => {
     try {
-      const response = await fetch('/api/v1/auth/me', {
+      const response = await fetch(joinAppPath(baseUrl, '/api/v1/auth/me'), {
         credentials: 'include', headers: { Accept: 'application/json' },
       })
       if (!response.ok) {
@@ -115,7 +119,8 @@ async function refreshCsrfSession() {
  * directly; transport, HTTP and envelope failures all reject with ApiError.
  */
 export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
-  const target = new URL(path, window.location.origin)
+  const base = options.baseUrl ?? currentAppBase()
+  const target = new URL(joinAppPath(base, path), window.location.origin)
   if (target.origin !== window.location.origin) {
     throw new ApiError('API 请求只允许访问当前同源服务。', 0, 'CROSS_ORIGIN_REQUEST')
   }
@@ -165,7 +170,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
   const parts = errorParts(payload)
   if (!response.ok) {
     if (retryCsrf && csrf && parts.code === 'CSRF_INVALID' && !['GET', 'HEAD', 'OPTIONS'].includes(method)) {
-      const refreshedSession = await refreshCsrfSession()
+      const refreshedSession = await refreshCsrfSession(base)
       if (refreshedSession) {
         if (!requestUserId || refreshedSession.userId !== requestUserId
           || sessionUserId !== requestUserId || sessionRevision !== requestSessionRevision) {
@@ -200,7 +205,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     )
   }
 
-  if (['/api/v1/auth/me', '/api/v1/auth/login'].includes(target.pathname)) {
+  if (['/api/v1/auth/me', '/api/v1/auth/login'].includes(stripAppBase(base, target.pathname))) {
     authenticatedSession = authenticatedSessionFrom(payload.data)
   }
   return payload.data as T

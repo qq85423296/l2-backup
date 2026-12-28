@@ -9,7 +9,7 @@ const MIME = {
   '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2',
 }
 
-export async function serveStatic(req, res, publicDir, rawUrl, frameAncestors = []) {
+export async function serveStatic(req, res, publicDir, rawUrl, frameAncestors = [], { allowSameOrigin = false } = {}) {
   if (!publicDir || !['GET', 'HEAD'].includes(req.method)) return false
   const root = fs.realpathSync.native(publicDir)
   let decoded
@@ -24,12 +24,17 @@ export async function serveStatic(req, res, publicDir, rawUrl, frameAncestors = 
   }
   if (!file) return false
   const stat = fs.statSync(file)
+  const hasWhitelist = frameAncestors.length > 0
+  const contentSecurityPolicy = hasWhitelist
+    ? `frame-ancestors 'self' ${frameAncestors.join(' ')}`
+    : allowSameOrigin ? "frame-ancestors 'self'" : "frame-ancestors 'none'"
+  const frameOptions = hasWhitelist ? {} : { 'X-Frame-Options': allowSameOrigin ? 'SAMEORIGIN' : 'DENY' }
   res.writeHead(200, {
     'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
     'Content-Length': stat.size,
     'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': frameAncestors.length ? `frame-ancestors 'self' ${frameAncestors.join(' ')}` : "frame-ancestors 'none'",
-    ...(frameAncestors.length ? {} : { 'X-Frame-Options': 'DENY' }),
+    'Content-Security-Policy': contentSecurityPolicy,
+    ...frameOptions,
     'Referrer-Policy': 'same-origin',
     'Cache-Control': path.basename(file) === 'index.html' ? 'no-cache' : 'public, max-age=3600',
   })

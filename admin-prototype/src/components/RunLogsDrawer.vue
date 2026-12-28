@@ -7,6 +7,7 @@ import { packageTargetText, resolveArtifactPackageTarget } from '../utils/packag
 import { refreshWorkspace } from '../stores/live'
 import { isRealMode } from '../config/runtime'
 import { formatDateTime } from '../utils/format'
+import { appPath } from '../utils/app-path.ts'
 
 const visible = defineModel<boolean>({ default: false })
 const props = defineProps<{ run: RunItem | null }>()
@@ -36,7 +37,7 @@ watch([visible, () => props.run?.id, () => props.run?.status], ([open, runId]) =
   stopEvents()
   if (!open || !runId || !isRealMode || terminal.value) return
   eventLabel.value = '实时更新'
-  const source = new EventSource(`/api/v1/backup-runs/${encodeURIComponent(runId)}/events/stream`)
+  const source = new EventSource(appPath(`/api/v1/backup-runs/${encodeURIComponent(runId)}/events/stream`))
   eventSource = source
   source.onopen = () => { eventLabel.value = '实时更新' }
   source.addEventListener('run-event', () => {

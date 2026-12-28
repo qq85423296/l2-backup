@@ -20,6 +20,7 @@ import { packageTargetText, resolveArtifactPackageTarget } from '../../utils/pac
 import { createRequestId } from '../../utils/id'
 import { statusLabel } from '../../utils/status-label'
 import { formatDateTime } from '../../utils/format'
+import { appPath } from '../../utils/app-path.ts'
 
 const route = useRoute()
 const isMobile = useMediaQuery('(max-width: 767px)')
@@ -320,7 +321,7 @@ function stopRunEventStream() {
 watch(selectedRunId, runId => {
   stopRunEventStream()
   if (!isRealMode || !runId) return
-  const source = new EventSource(`/api/v1/backup-runs/${encodeURIComponent(runId)}/events/stream`)
+  const source = new EventSource(appPath(`/api/v1/backup-runs/${encodeURIComponent(runId)}/events/stream`))
   runEventSource = source
   source.addEventListener('run-event', () => {
     if (runEventRefreshTimer !== undefined) return

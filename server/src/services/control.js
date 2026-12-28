@@ -828,6 +828,12 @@ export function updateDownloadRestoreForAck(db, command, body) {
 }
 
 export function createRestore(db, auth, versionId, body, requestId) {
+  // §11.7 旧恢复入口（暂存/只下载）拒绝原文件选择参数混入：mode=original、
+  // paths、manifestDigest、selectionDigest 只属于专用 restore-originals 入口。
+  if (body?.mode === 'original' || body?.operation === 'original'
+    || body?.paths !== undefined || body?.manifestDigest !== undefined || body?.selectionDigest !== undefined) {
+    throw new ApiError(400, 'RESTORE_OPERATION_INVALID', '原文件恢复参数不能混入旧恢复入口，请使用 POST /api/v1/backup-sets/:id/restore-originals')
+  }
   if (body?.mode === 'download' || body?.operation === 'download') return createDownloadRestore(db, auth, versionId, body, requestId)
   if (body?.mode !== undefined || body?.operation !== undefined) throw new ApiError(400, 'RESTORE_OPERATION_INVALID', '恢复操作仅支持旧暂存恢复或 mode=download')
   const version = scopedVersion(db, auth, versionId)

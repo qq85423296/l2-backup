@@ -12,6 +12,7 @@ import { ensureAccessControl, requirePermission } from './services/access-contro
 import { buildWorkspace } from './services/workspace.js'
 import { createNode, createUser, deleteUser, listUsers, revokeAllUserSessions, rotateEnrollmentToken, updateNode, updateUser } from './services/admin.js'
 import { applyTask, cancelRun, createRestore, createRun, createTask, listRestoreJobs, restoreDto, reviewRestore, runDto, setTaskEnabled, setVersionLock, taskDto, repairLegacyTaskActivation } from './services/control.js'
+import { idempotentOriginalRestore } from './services/original-restore.js'
 import { idempotent } from './services/idempotency.js'
 import { ackCommand, ackConfig, authenticateAgent, enroll, heartbeat, pullCommands, pullConfig, receiveEventBatch } from './services/agent.js'
 import { createProviderConfirmation, providerOperationForRun } from './services/provider-operations.js'
@@ -582,6 +583,17 @@ async function handleUser(req, res, requestId, db, auth, url, pathname, config) 
   if (match && req.method === 'DELETE') return success(res, requestId, cancelResourceDeletion(db, auth, match[0], requestId), 200)
   match = pathMatch(pathname, /^\/api\/v1\/backup-deletions\/([^/]+)$/)
   if (match && req.method === 'GET') return success(res, requestId, getBackupDeletion(db, auth, match[0]))
+  // §11.7 原文件恢复专用入口：与旧 restore-jobs 地址分离，旧中心遇到
+  // 新请求时明确失败；必须携带幂等键，权限、归属、快照、删除互斥与
+  // 严格回执校验全部在 original-restore 服务内闭环。
+  match = pathMatch(pathname, /^\/api\/v1\/backup-sets\/([^/]+)\/restore-originals$/)
+  if (match && req.method === 'POST') {
+    const key = req.headers['idempotency-key']
+    if (!key) throw new ApiError(400, 'IDEMPOTENCY_KEY_REQUIRED', '原文件恢复必须携带 Idempotency-Key')
+    const body = await readJson(req, 2 * 1024 * 1024)
+    const result = idempotentOriginalRestore(db, auth, pathname, match[0], key, body, requestId)
+    return success(res, requestId, result.data, 202, result.replayed ? { 'Idempotent-Replay': 'true' } : {})
+  }
   match = pathMatch(pathname, /^\/api\/v1\/backup-sets\/([^/]+)\/manifest$/)
   if (match && req.method === 'GET') {
     requireAvailableVersion(db, auth, match[0])

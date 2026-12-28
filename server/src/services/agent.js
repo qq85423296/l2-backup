@@ -21,6 +21,7 @@ import { updateSourceBrowseForAck } from './source-directories.js'
 import { updateStorageFolderForAck } from './storage-folders.js'
 import { updateCloudWorkspaceForAck } from './cloud-workspace.js'
 import { updateStorageUploadForAck } from './storage-upload.js'
+import { updateOriginalRestoreForAck } from './original-restore.js'
 
 const COMMAND_TERMINAL = new Set(['COMPLETED', 'FAILED', 'UNKNOWN', 'CANCELLED'])
 const RUN_TERMINAL = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED'])
@@ -326,7 +327,10 @@ export function ackCommand(db, node, commandId, body) {
     }
     else if (command.type === 'UNINSTALL') updateNodeUninstallForAck(db, command, body)
     else if (command.type === 'RESTORE_DOWNLOAD') {
-      updateDownloadRestoreForAck(db, command, body)
+      // §11.7 原文件恢复复用 RESTORE_DOWNLOAD 命令类型，按持久化 payload
+      // 的 mode 分流：original 走严格回执校验，旧节点可安全拒绝并结束作业。
+      if (JSON.parse(command.payload_json || '{}').mode === 'original') updateOriginalRestoreForAck(db, command, body)
+      else updateDownloadRestoreForAck(db, command, body)
       if (['COMPLETED', 'FAILED', 'UNKNOWN'].includes(body.status)) queueRecoveryAlertDeliveries(db, command.restore_job_id)
     }
     else if (command.type === 'RESTORE') updateRestoreForCommand(db, command.restore_job_id, body)

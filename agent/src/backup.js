@@ -2,7 +2,8 @@ import path from 'node:path';
 import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, utimes } from 'node:fs/promises';
 import { AgentError } from './errors.js';
-import { fsyncDirectory, pathLstat, readJson, sleep, writeJsonAtomic } from './fs-utils.js';
+import { fsyncDirectory, hashFile, pathLstat, readJson, sleep, writeJsonAtomic } from './fs-utils.js';
+import { assertDirectoryCapacity } from './capacity.js';
 import {
   assertNoSymlinkComponents,
   assertRelativePath,
@@ -647,14 +648,24 @@ async function verifyPlaintextDescriptor(provider, descriptor, versionId, operat
     validateBackupEntryName(entry.archivePath);
     if (archivePaths.has(entry.archivePath)) throw new AgentError('INVALID_FORMAT', `ZIP 明文条目冲突: ${entry.archivePath}`);
     archivePaths.add(entry.archivePath);
-    const verification = await provider.verifyPlaintextObject({
-      runId: versionId,
-      archivePath: entry.archivePath,
-      expectedDigest: entry.plaintextDigest,
-      expectedSize: entry.size,
-      maxBytes: entry.size,
-      operationContext,
-    });
+    let verification;
+    try {
+      verification = await provider.verifyPlaintextObject({
+        runId: versionId,
+        archivePath: entry.archivePath,
+        expectedDigest: entry.plaintextDigest,
+        expectedSize: entry.size,
+        maxBytes: entry.size,
+        operationContext,
+      });
+    } catch (error) {
+      // 点名清单相对路径：原文件恢复的 failedPaths 依赖该定位；错误码沿用
+      // 底层分类不改判，消息只补充相对路径。
+      const failure = error instanceof AgentError ? error : new AgentError('OBJECT_DECODE_FAILED', '对象读取或核验失败', { cause: error });
+      failure.entryPath = entry.path;
+      failure.message = `文件对象核验失败: ${entry.path}（${failure.message}）`;
+      throw failure;
+    }
     if (verification.plaintextDigest !== entry.plaintextDigest || verification.plaintextSize !== entry.size) {
       throw new AgentError('CHECKSUM_MISMATCH', `ZIP 明文文件完整核验失败: ${entry.path}`);
     }
@@ -705,15 +716,25 @@ async function verifyDescriptor(provider, masterKey, descriptor, expectedVersion
       fileCount += 1;
       sizeBytes += entry.size;
       const context = encryptionContext({ ...baseContext, role: 'file', relativePath: entry.path });
-      const verification = await provider.verifyObject({
-        dek,
-        context,
-        objectRef: entry.objectRef,
-        expectedDigest: entry.ciphertextDigest,
-        expectedSize: entry.ciphertextSize,
-        maxPlaintextBytes: entry.size + 1,
-        operationContext,
-      });
+      let verification;
+      try {
+        verification = await provider.verifyObject({
+          dek,
+          context,
+          objectRef: entry.objectRef,
+          expectedDigest: entry.ciphertextDigest,
+          expectedSize: entry.ciphertextSize,
+          maxPlaintextBytes: entry.size + 1,
+          operationContext,
+        });
+      } catch (error) {
+        // 点名清单相对路径：原文件恢复的 failedPaths 依赖该定位；错误码沿用
+        // 底层分类不改判，消息只补充相对路径。
+        const failure = error instanceof AgentError ? error : new AgentError('OBJECT_DECODE_FAILED', '对象读取或核验失败', { cause: error });
+        failure.entryPath = entry.path;
+        failure.message = `文件对象核验失败: ${entry.path}（${failure.message}）`;
+        throw failure;
+      }
       if (verification.plaintextDigest !== entry.plaintextDigest || verification.plaintextSize !== entry.size) {
         throw new AgentError('CHECKSUM_MISMATCH', `文件解密明文核验失败: ${entry.path}`);
       }
@@ -1531,6 +1552,572 @@ export async function directRestore(options) {
   const operationContext = provider.createPackageOperation({ runId: options.versionId });
   try {
     return await directRestoreUnlocked({ ...options, operationContext });
+  } finally {
+    await provider.closePackageOperation(operationContext);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// §11.7 原文件恢复（RESTORE_DOWNLOAD mode:"original"，downloadOnly:false）。
+//
+// 与 directRestore 的整批暂存恢复互补：按批次清单选择的文件/目录恢复到
+// 节点备份下载目录下的全新独立目录（默认 original-<作业ID>）。整批强核验
+// 仍沿用 verifyVersion——读回全部对象并确认描述符统计之后才允许创建任何
+// 下载目录；选择展开、selectionDigest、目标预检、独立暂存复读核验、原子
+// 发布与重试复验在本段实现。失败给出批次清单内的具体相对路径
+// （failedPaths，上限 20 项）；禁止覆盖、越界、自动改名或失败后改走
+// 其他恢复流程。
+
+export const ORIGINAL_RESTORE_RECEIPT_FILE = '.yidongyunpan-original-restore-receipt.json';
+const ORIGINAL_RESTORE_RECEIPT_FORMAT = 'original-restore-receipt/1';
+const ORIGINAL_SELECTION_MAX_PATHS = 1000;
+const ORIGINAL_SELECTION_FAILED_PATH_LIMIT = 20;
+const ORIGINAL_TARGET_MAX_BYTES = 256;
+const ORIGINAL_TARGET_MAX_SEGMENTS = 8;
+
+/** 附加批次清单内的相对路径定位（仅进入回执 failedPaths，不进入消息白名单）。 */
+function originalSelectionFailure(code, message, failedPaths = []) {
+  const error = new AgentError(code, message);
+  const bounded = failedPaths.filter((value) => typeof value === 'string').slice(0, ORIGINAL_SELECTION_FAILED_PATH_LIMIT);
+  if (bounded.length > 0) error.failedPaths = bounded;
+  return error;
+}
+
+/** 元组投影：与控制面 §11.7.3 冻结公式逐字一致。 */
+export function originalSelectionTuples(entries) {
+  return entries.map((entry) => (entry.type === 'directory'
+    ? [entry.path, 'directory', null, null]
+    : [entry.path, 'file', entry.size, entry.plaintextDigest]));
+}
+
+export function originalSelectionDigest(entries) {
+  return `sha256:${createHash('sha256').update(JSON.stringify(originalSelectionTuples(entries)), 'utf8').digest('hex')}`;
+}
+
+/**
+ * 展开选择：目录包含按斜线分隔的全部后代，交叠选择只计一次，隐式父目录
+ * 不参与统计。paths 必须是 1..1000 个唯一规范相对路径且全部在清单内；
+ * 重复、非法或未知选择均报错。结果按路径 JavaScript 字符串升序排列。
+ */
+export function expandOriginalSelection(manifest, paths) {
+  if (!Array.isArray(paths) || paths.length === 0 || paths.length > ORIGINAL_SELECTION_MAX_PATHS) {
+    throw new AgentError('INVALID_COMMAND', `paths 必须是 1–${ORIGINAL_SELECTION_MAX_PATHS} 个唯一清单相对路径`);
+  }
+  const entries = Array.isArray(manifest?.entries) ? manifest.entries : [];
+  const byPath = new Map(entries.map((entry) => [entry.path, entry]));
+  const requested = new Set();
+  for (const value of paths) {
+    let relative;
+    try {
+      relative = assertRelativePath(typeof value === 'string' ? value : '', '选择路径');
+    } catch (error) {
+      throw new AgentError('INVALID_COMMAND', `选择路径必须是规范相对路径: ${String(value).slice(0, 160)}`);
+    }
+    if (requested.has(relative)) {
+      throw new AgentError('SELECTION_PATH_DUPLICATE', `选择路径重复: ${relative}`);
+    }
+    if (!byPath.has(relative)) {
+      throw new AgentError('SELECTION_PATH_UNKNOWN', `选择路径不在批次清单内: ${relative}`);
+    }
+    requested.add(relative);
+  }
+  const selected = [];
+  for (const [entryPath, entry] of byPath) {
+    let chosen = requested.has(entryPath);
+    if (!chosen) {
+      const segments = entryPath.split('/');
+      for (let index = 1; index < segments.length && !chosen; index += 1) {
+        chosen = requested.has(segments.slice(0, index).join('/'));
+      }
+    }
+    if (chosen) selected.push(entry);
+  }
+  selected.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+  let fileCount = 0;
+  let directoryCount = 0;
+  let sizeBytes = 0;
+  for (const entry of selected) {
+    if (entry.type === 'directory') {
+      directoryCount += 1;
+      continue;
+    }
+    fileCount += 1;
+    sizeBytes += entry.size;
+  }
+  return {
+    entries: selected,
+    fileCount,
+    directoryCount,
+    sizeBytes,
+    selectionDigest: originalSelectionDigest(selected),
+  };
+}
+
+function originalRestoreReceiptMac(masterKey, receipt) {
+  const payload = JSON.stringify({
+    format: receipt.format,
+    commandId: receipt.commandId,
+    restoreJobId: receipt.restoreJobId,
+    versionId: receipt.versionId,
+    targetPath: receipt.targetPath,
+    manifestDigest: receipt.manifestDigest,
+    selectionDigest: receipt.selectionDigest,
+    fileCount: receipt.fileCount,
+    directoryCount: receipt.directoryCount,
+    sizeBytes: receipt.sizeBytes,
+    preparedAt: receipt.preparedAt,
+  });
+  const key = Buffer.from(hkdfSync(
+    'sha256', masterKey, 'yidongyunpan/original-restore-receipt/1', 'restore-ownership-authentication', 32,
+  ));
+  try {
+    return createHmac('sha256', key).update(payload, 'utf8').digest('hex');
+  } finally {
+    key.fill(0);
+  }
+}
+
+function assertAuthenticatedOriginalReceipt(masterKey, receipt) {
+  if (typeof receipt?.mac !== 'string' || !/^[0-9a-f]{64}$/.test(receipt.mac)) {
+    throw new AgentError('TARGET_EXISTS', '原文件恢复目标缺少有效所有权凭据；拒绝覆盖');
+  }
+  const expected = Buffer.from(originalRestoreReceiptMac(masterKey, receipt), 'hex');
+  const actual = Buffer.from(receipt.mac, 'hex');
+  if (!timingSafeEqual(expected, actual)) {
+    throw new AgentError('TARGET_EXISTS', '原文件恢复目标所有权凭据认证失败；拒绝覆盖');
+  }
+}
+
+function assertOriginalMetadata(stat, entry, relative) {
+  const expectedMtimeMs = new Date(entry.mtimeMs).getTime();
+  if ((stat.mode & 0o777) !== (entry.mode & 0o777)
+    || !Number.isFinite(expectedMtimeMs)
+    || Math.abs(stat.mtimeMs - expectedMtimeMs) > RESTORE_MTIME_TOLERANCE_MS) {
+    throw new AgentError('RESTORE_CONTENT_MISMATCH', `已恢复权限或修改时间不匹配: ${relative}`);
+  }
+}
+
+function originalRestoreResult({
+  commandId, restoreJobId, versionId, targetDir, manifestDigest, selectionDigest,
+  fileCount, directoryCount, sizeBytes, resumed,
+}) {
+  return {
+    mode: 'original',
+    commandId,
+    restoreJobId,
+    versionId,
+    targetDir,
+    manifestDigest,
+    selectionDigest,
+    fileCount,
+    directoryCount,
+    sizeBytes,
+    verified: true,
+    ...(resumed ? { resumed: true } : {}),
+  };
+}
+
+/**
+ * 独立读回核验：逐项复读目录中的选择内容——类型、大小、SHA-256 明文
+ * 摘要、权限与修改时间都必须与清单一致（不信任写入期回执）。隐式父
+ * 目录只要求是安全目录；除恢复所有权凭据外不允许任何清单外路径。
+ */
+async function verifyOriginalSelectionOnDisk(directory, selection) {
+  const expected = new Map(selection.entries.map((entry) => [entry.path, entry]));
+  const implicitDirectories = new Set();
+  for (const relative of expected.keys()) {
+    const segments = relative.split('/');
+    for (let index = 1; index < segments.length; index += 1) {
+      const parent = segments.slice(0, index).join('/');
+      if (!expected.has(parent)) implicitDirectories.add(parent);
+    }
+  }
+  const failed = [];
+  const extra = [];
+  const seen = new Set();
+  const stack = [''];
+  while (stack.length > 0) {
+    const relativeDirectory = stack.pop();
+    const absoluteDirectory = relativeDirectory ? safeJoin(directory, relativeDirectory, '已恢复目录') : directory;
+    let children;
+    try {
+      children = await readdir(absoluteDirectory, { withFileTypes: true });
+    } catch (error) {
+      throw originalSelectionFailure('RESTORE_CONTENT_MISMATCH',
+        `原文件恢复目录不可读取: ${relativeDirectory || '.'}`, []);
+    }
+    for (const child of children) {
+      const relative = relativeDirectory ? `${relativeDirectory}/${child.name}` : child.name;
+      const absolute = path.join(absoluteDirectory, child.name);
+      const stat = await pathLstat(absolute);
+      if (relative === ORIGINAL_RESTORE_RECEIPT_FILE) {
+        if (!stat?.isFile() || stat.isSymbolicLink()) extra.push(relative);
+        else seen.add(relative);
+        continue;
+      }
+      const entry = expected.get(relative);
+      if (entry?.type === 'directory') {
+        if (!stat?.isDirectory() || stat.isSymbolicLink()) {
+          failed.push(relative);
+          continue;
+        }
+        try {
+          assertOriginalMetadata(stat, entry, relative);
+          seen.add(relative);
+          stack.push(relative);
+        } catch {
+          failed.push(relative);
+        }
+        continue;
+      }
+      if (entry?.type === 'file') {
+        if (!stat?.isFile() || stat.isSymbolicLink()) {
+          failed.push(relative);
+          continue;
+        }
+        try {
+          assertOriginalMetadata(stat, entry, relative);
+          const hashed = await hashFile(absolute);
+          if (hashed.size !== entry.size || hashed.digest !== entry.plaintextDigest) {
+            throw new AgentError('RESTORE_CONTENT_MISMATCH', `已恢复文件内容不匹配: ${relative}`);
+          }
+          seen.add(relative);
+        } catch {
+          failed.push(relative);
+        }
+        continue;
+      }
+      if (!entry && implicitDirectories.has(relative) && stat?.isDirectory() && !stat.isSymbolicLink()) {
+        seen.add(relative);
+        stack.push(relative);
+        continue;
+      }
+      extra.push(relative);
+    }
+  }
+  for (const relative of expected.keys()) {
+    if (!seen.has(relative)) failed.push(relative);
+  }
+  if (failed.length > 0 || extra.length > 0) {
+    const named = [...failed, ...extra];
+    throw originalSelectionFailure('RESTORE_CONTENT_MISMATCH',
+      `原文件恢复内容核验失败: ${named.slice(0, ORIGINAL_SELECTION_FAILED_PATH_LIMIT).join('、')}`
+        + (named.length > ORIGINAL_SELECTION_FAILED_PATH_LIMIT ? ` 等 ${named.length} 项` : ''),
+      failed);
+  }
+}
+
+/**
+ * 重试复验：目标目录已存在时，只有本命令（同 commandId、同选择）的
+ * 所有权凭据通过认证，且全部落盘内容复读一致，才按原结果回报；否则
+ * 一律按覆盖拒绝，不顺延、不改名。
+ */
+async function resumePublishedOriginalRestore({
+  destination, commandId, restoreJobId, targetPath, verified, masterKey, selection,
+}) {
+  const receiptPath = path.join(destination, ORIGINAL_RESTORE_RECEIPT_FILE);
+  const receiptStat = await pathLstat(receiptPath);
+  if (!receiptStat?.isFile() || receiptStat.isSymbolicLink()) {
+    throw new AgentError('TARGET_EXISTS', '原文件恢复目标已存在且没有可验证的本命令所有权凭据；拒绝覆盖');
+  }
+  let receipt;
+  try {
+    receipt = await readJson(receiptPath, { missing: null, maxBytes: 64 * 1024 });
+  } catch (error) {
+    throw new AgentError('TARGET_EXISTS', '原文件恢复目标所有权凭据不可读；拒绝覆盖', { cause: error });
+  }
+  if (receipt?.format !== ORIGINAL_RESTORE_RECEIPT_FORMAT
+    || receipt.commandId !== (commandId ?? null)
+    || receipt.restoreJobId !== restoreJobId
+    || receipt.versionId !== verified.versionId
+    || receipt.targetPath !== targetPath
+    || receipt.manifestDigest !== verified.manifestDigest
+    || receipt.selectionDigest !== selection.selectionDigest
+    || receipt.fileCount !== selection.fileCount
+    || receipt.directoryCount !== selection.directoryCount
+    || receipt.sizeBytes !== selection.sizeBytes
+    || typeof receipt.preparedAt !== 'string') {
+    throw new AgentError('TARGET_EXISTS', '原文件恢复目标不属于当前命令或选择；拒绝覆盖');
+  }
+  assertAuthenticatedOriginalReceipt(masterKey, receipt);
+  const rootStat = await pathLstat(destination);
+  if (!rootStat?.isDirectory() || rootStat.isSymbolicLink()) {
+    throw new AgentError('RESTORE_CONTENT_MISMATCH', '已发布原文件恢复根目录类型发生变化');
+  }
+  await verifyOriginalSelectionOnDisk(destination, selection);
+  return { resumed: true };
+}
+
+async function restoreOriginalsUnlocked(options) {
+  const {
+    provider: injectedProvider, repositoryRoot, masterKey, versionId,
+    subdirectory = '', paths, manifestDigest, selectionDigest,
+    fileCount, directoryCount, sizeBytes, downloadRoot, targetPath,
+    commandId, restoreJobId, taskId = null, sourceNodeId = null,
+    operationContext = null, reservedBytes = 64 * 1024 * 1024,
+  } = options;
+
+  assertVersionId(versionId);
+  if (typeof restoreJobId !== 'string' || !restoreJobId || restoreJobId.length > 128 || /[\r\n\0]/.test(restoreJobId)) {
+    throw new AgentError('INVALID_COMMAND', '原文件恢复 restoreJobId 必须是 1–128 字符字符串');
+  }
+  if (commandId !== undefined && (typeof commandId !== 'string' || !commandId || commandId.length > 200)) {
+    throw new AgentError('INVALID_COMMAND', '原文件恢复 commandId 必须是 1–200 字符字符串');
+  }
+  // 预检声明数量与摘要格式：任何非法值都在打开任何存储前拒绝。
+  for (const [label, value] of [['fileCount', fileCount], ['directoryCount', directoryCount], ['sizeBytes', sizeBytes]]) {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new AgentError('INVALID_COMMAND', `原文件恢复 ${label} 必须是非负整数`);
+    }
+  }
+  for (const [label, value] of [['manifestDigest', manifestDigest], ['selectionDigest', selectionDigest]]) {
+    if (typeof value !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(value)) {
+      throw new AgentError('INVALID_COMMAND', `原文件恢复 ${label} 必须是 sha256 加冒号及 64 位小写十六进制`);
+    }
+  }
+  if (typeof downloadRoot !== 'string' || !path.isAbsolute(downloadRoot)) {
+    throw new AgentError('INVALID_COMMAND', '原文件恢复下载根必须是绝对路径');
+  }
+  // 目标目录：默认 original-<作业ID>；指定目录必须是全新的安全相对目录。
+  let finalTargetPath = targetPath;
+  if (finalTargetPath === undefined || finalTargetPath === null || finalTargetPath === '') {
+    finalTargetPath = `original-${restoreJobId}`;
+  }
+  if (typeof finalTargetPath !== 'string' || finalTargetPath.length > ORIGINAL_TARGET_MAX_BYTES
+    || finalTargetPath.split('/').length > ORIGINAL_TARGET_MAX_SEGMENTS) {
+    throw new AgentError('UNSAFE_PATH', `原文件恢复目录最长 ${ORIGINAL_TARGET_MAX_BYTES} 字符且最多 ${ORIGINAL_TARGET_MAX_SEGMENTS} 层`);
+  }
+  assertRelativePath(finalTargetPath, '原文件恢复目录');
+
+  // 密钥预检：缺失或格式错误立即失败，不触达任何批次对象。
+  const key = parseMasterKey(masterKey);
+  const provider = injectedProvider || await openDefaultProvider(repositoryRoot);
+
+  // 整批强核验：读回描述符、清单与全部对象；错密钥、缺失或损坏对象都在
+  // 创建任何下载目录之前失败（与 directRestore 同一 verifyVersion 路径）。
+  let verified;
+  try {
+    verified = await verifyVersion({
+      provider, repositoryRoot, masterKey: key, versionId, subdirectory, operationContext,
+    });
+  } catch (error) {
+    if (error instanceof AgentError && typeof error.entryPath === 'string' && error.entryPath) {
+      throw originalSelectionFailure(error.code, error.message, [error.entryPath]);
+    }
+    throw error;
+  }
+
+  // 批次与命令身份复核：清单摘要、任务与源节点必须与批次描述符一致。
+  if (verified.manifestDigest !== manifestDigest) {
+    throw new AgentError('RESTORE_MANIFEST_MISMATCH', '批次清单摘要与命令声明不一致，请重新读取清单后再选择');
+  }
+  if (taskId !== null && (typeof taskId !== 'string' || !taskId)) {
+    throw new AgentError('INVALID_COMMAND', '原文件恢复命令必须携带 taskId 复核批次归属');
+  }
+  if (taskId !== null && verified.taskId !== taskId) {
+    throw new AgentError('RESTORE_IDENTITY_MISMATCH', '批次任务与命令声明不一致，拒绝恢复原文件');
+  }
+  if (sourceNodeId !== null && (typeof sourceNodeId !== 'string' || !sourceNodeId)) {
+    throw new AgentError('INVALID_COMMAND', '原文件恢复命令必须携带源节点坐标复核批次归属');
+  }
+  if (sourceNodeId !== null && verified.nodeId !== sourceNodeId) {
+    throw new AgentError('RESTORE_IDENTITY_MISMATCH', '批次源节点与命令声明不一致，拒绝恢复原文件');
+  }
+  if (verified.manifest.entries.some((entry) => entry.path === ORIGINAL_RESTORE_RECEIPT_FILE
+    || entry.path === RESTORE_RECEIPT_FILE)) {
+    throw new AgentError('RESTORE_METADATA_CONFLICT', '清单使用了恢复所有权凭据保留文件名');
+  }
+
+  // 选择展开与冻结摘要/数量校验：仍在创建任何下载目录之前。
+  const selection = expandOriginalSelection(verified.manifest, paths);
+  if (selection.selectionDigest !== selectionDigest) {
+    throw new AgentError('RESTORE_SELECTION_MISMATCH', '选择展开摘要与命令声明不一致，拒绝恢复原文件');
+  }
+  if (selection.fileCount !== fileCount || selection.directoryCount !== directoryCount
+    || selection.sizeBytes !== sizeBytes) {
+    throw new AgentError('RESTORE_SELECTION_MISMATCH',
+      `选择展开数量与命令声明不一致（文件 ${selection.fileCount}/${fileCount}，`
+        + `目录 ${selection.directoryCount}/${directoryCount}，字节 ${selection.sizeBytes}/${sizeBytes}）`);
+  }
+
+  await mkdir(downloadRoot, { recursive: true, mode: 0o700 });
+  const root = await realpath(downloadRoot);
+  await assertNoSymlinkComponents(root);
+  const destination = safeJoin(root, finalTargetPath, '原文件恢复目录');
+  if (destination !== path.join(root, finalTargetPath)) {
+    throw new AgentError('UNSAFE_PATH', '原文件恢复目录必须与下载根及相对路径精确一致');
+  }
+
+  const existing = await pathLstat(destination);
+  if (existing) {
+    if (!existing.isDirectory() || existing.isSymbolicLink()) {
+      throw new AgentError('TARGET_EXISTS', '原文件恢复目标已存在且不是目录；拒绝覆盖');
+    }
+    // 重试复验：本命令凭据、选择与落盘内容全部复读一致才按原结果回报。
+    const resumed = await resumePublishedOriginalRestore({
+      destination, commandId, restoreJobId, targetPath: finalTargetPath, verified, masterKey: key, selection,
+    });
+    return originalRestoreResult({
+      commandId, restoreJobId, versionId, targetDir: destination, manifestDigest, selectionDigest,
+      fileCount, directoryCount, sizeBytes, resumed: resumed.resumed,
+    });
+  }
+
+  // 空间预检：声明字节数已与展开选择核对一致，按下载根所在文件系统预留。
+  await assertDirectoryCapacity({
+    root,
+    additionalBytes: sizeBytes,
+    reservedBytes: Number.isSafeInteger(reservedBytes) && reservedBytes >= 0 ? reservedBytes : 64 * 1024 * 1024,
+  });
+
+  const parentRelative = path.posix.dirname(finalTargetPath) === '.' ? '' : path.posix.dirname(finalTargetPath);
+  await makeSecureDirectories(root, parentRelative);
+  const parent = path.dirname(destination);
+  const temporary = await mkdtemp(path.join(parent, `.${path.basename(destination)}.original-`), { mode: 0o700 });
+  let published = false;
+  try {
+    const baseContext = {
+      nodeId: verified.nodeId,
+      taskId: verified.taskId,
+      runId: verified.runId,
+      versionId,
+    };
+    const encryption = descriptorEncryption(verified.descriptor);
+    // AES 批次仅为本次恢复解包一个新的 DEK；明文 ZIP 批次不持有 DEK。
+    const dek = encryption === 'AES-256-GCM'
+      ? unwrapDataKey(
+        key,
+        verified.descriptor.wrappedKey,
+        encryptionContext({ ...baseContext, role: 'manifest', relativePath: '' }),
+        verified.manifestDigest,
+      )
+      : null;
+    const failed = [];
+    try {
+      // 显式目录（含空目录）先建，文件按清单相对路径逐个落盘暂存目录。
+      const directories = selection.entries.filter((entry) => entry.type === 'directory');
+      for (const entry of directories) {
+        await mkdir(safeJoin(temporary, entry.path, '清单路径'), { recursive: true, mode: 0o700 });
+      }
+      for (const entry of selection.entries) {
+        if (entry.type !== 'file') continue;
+        const destinationFile = safeJoin(temporary, entry.path, '清单路径');
+        try {
+          await mkdir(path.dirname(destinationFile), { recursive: true, mode: 0o700 });
+          let handle;
+          let output;
+          try {
+            handle = await open(destinationFile, 'wx', 0o600);
+            output = handle.createWriteStream({ autoClose: false, start: 0 });
+            const receipt = encryption === 'none'
+              ? await provider.readPlaintextObject({
+                runId: versionId,
+                archivePath: entry.archivePath,
+                expectedDigest: entry.plaintextDigest,
+                expectedSize: entry.size,
+                output,
+                maxBytes: entry.size,
+                operationContext,
+              })
+              : await provider.decryptObject({
+                dek,
+                context: encryptionContext({ ...baseContext, role: 'file', relativePath: entry.path }),
+                objectRef: entry.objectRef,
+                expectedDigest: entry.ciphertextDigest,
+                expectedSize: entry.ciphertextSize,
+                output,
+                maxPlaintextBytes: entry.size + 1,
+                operationContext,
+              });
+            if (receipt.plaintextDigest !== entry.plaintextDigest || receipt.plaintextSize !== entry.size) {
+              throw new AgentError('CHECKSUM_MISMATCH', `恢复原文件明文摘要失败: ${entry.path}`);
+            }
+            await handle.sync();
+          } finally {
+            output?.destroy();
+            await handle?.close().catch(() => {});
+          }
+          await chmod(destinationFile, entry.mode & 0o777);
+          const modified = new Date(entry.mtimeMs);
+          await utimes(destinationFile, modified, modified);
+        } catch (error) {
+          if (error instanceof AgentError && error.code === 'TARGET_EXISTS') throw error;
+          failed.push(entry.path);
+        }
+      }
+      for (const entry of [...directories].sort((left, right) => right.path.split('/').length - left.path.split('/').length)) {
+        const directory = safeJoin(temporary, entry.path, '清单路径');
+        await chmod(directory, entry.mode & 0o777);
+        const modified = new Date(entry.mtimeMs);
+        await utimes(directory, modified, modified);
+      }
+    } finally {
+      dek?.fill(0);
+    }
+    if (failed.length > 0) {
+      throw originalSelectionFailure('RESTORE_CONTENT_MISMATCH',
+        `原文件写入暂存目录失败: ${failed.slice(0, ORIGINAL_SELECTION_FAILED_PATH_LIMIT).join('、')}`
+          + (failed.length > ORIGINAL_SELECTION_FAILED_PATH_LIMIT ? ` 等 ${failed.length} 项` : ''),
+        failed);
+    }
+    // 独立读回核验：不信任写入期回执，逐项重新读取暂存内容比对。
+    await verifyOriginalSelectionOnDisk(temporary, selection);
+    // 所有权凭据：把本命令、选择与主密钥绑定写入发布目录（不计入数量）。
+    const receipt = {
+      format: ORIGINAL_RESTORE_RECEIPT_FORMAT,
+      commandId: commandId ?? null,
+      restoreJobId,
+      versionId,
+      targetPath: finalTargetPath,
+      manifestDigest,
+      selectionDigest,
+      fileCount,
+      directoryCount,
+      sizeBytes,
+      preparedAt: new Date().toISOString(),
+    };
+    await writeJsonAtomic(path.join(temporary, ORIGINAL_RESTORE_RECEIPT_FILE), {
+      ...receipt,
+      mac: originalRestoreReceiptMac(key, receipt),
+    });
+    if (await pathLstat(destination)) {
+      if (commandId) {
+        const resumed = await resumePublishedOriginalRestore({
+          destination, commandId, restoreJobId, targetPath: finalTargetPath, verified, masterKey: key, selection,
+        });
+        return originalRestoreResult({
+          commandId, restoreJobId, versionId, targetDir: destination, manifestDigest, selectionDigest,
+          fileCount, directoryCount, sizeBytes, resumed: resumed.resumed,
+        });
+      }
+      throw new AgentError('TARGET_EXISTS', '原文件恢复目标在恢复期间出现；拒绝覆盖');
+    }
+    await rename(temporary, destination);
+    published = true;
+    await fsyncDirectory(parent);
+    return originalRestoreResult({
+      commandId, restoreJobId, versionId, targetDir: destination, manifestDigest, selectionDigest,
+      fileCount, directoryCount, sizeBytes, resumed: false,
+    });
+  } finally {
+    if (!published) await rm(temporary, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * §11.7 原文件恢复核心：整批强核验 + 选择展开校验 + 独立暂存复读 +
+ * 原子发布 + 重试复验。options 与 directRestore 对齐：local-fs 传
+ * repositoryRoot（rootRef 已包含任务子目录，只拼接一次）；云盘传已绑定
+ * 账号的 provider 与批次 subdirectory。
+ */
+export async function restoreOriginals(options) {
+  const provider = options?.provider;
+  if (options?.operationContext || typeof provider?.createPackageOperation !== 'function') {
+    return restoreOriginalsUnlocked(options);
+  }
+  const operationContext = provider.createPackageOperation({ runId: options.versionId });
+  try {
+    return await restoreOriginalsUnlocked({ ...options, operationContext });
   } finally {
     await provider.closePackageOperation(operationContext);
   }

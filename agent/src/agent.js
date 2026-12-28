@@ -14,6 +14,7 @@ import {
   directBackup,
   directRestore,
   objectsEvidenceDigest,
+  restoreOriginals,
   scanSourceInventory,
   sourceFingerprint,
 } from './backup.js';
@@ -2484,8 +2485,20 @@ export class BackupAgent {
   async executeRestoreDownload(command) {
     await this.state.beginCommand(command.id);
     const payload = command.payload || {};
+    if (payload.mode === 'original') {
+      // §11.7 原文件恢复分支：mode:"original" + downloadOnly:false，自带
+      // failedPaths 的失败回执与终态结构，不落入下方仅下载流程。
+      const originalOutcome = await this.executeRestoreOriginals(command, payload);
+      const stored = await this.state.finishCommand(command.id, originalOutcome);
+      await this.ackStoredCommand(stored);
+      return;
+    }
     let outcome;
     try {
+      if (payload.mode !== undefined && payload.mode !== null) {
+        // 旧节点/旧分支对 mode 混入一律拒绝：原文件参数不得混入仅下载恢复。
+        throw new AgentError('INVALID_COMMAND', '仅下载恢复不接受 mode 字段；原文件恢复必须使用 mode:original 专用分支');
+      }
       if (payload.downloadOnly !== true) {
         throw new AgentError('INVALID_COMMAND', 'RESTORE_DOWNLOAD 必须显式声明 downloadOnly');
       }
@@ -2623,6 +2636,140 @@ export class BackupAgent {
     }
     const stored = await this.state.finishCommand(command.id, outcome);
     await this.ackStoredCommand(stored);
+  }
+
+  /**
+   * §11.7 原文件恢复（RESTORE_DOWNLOAD mode:"original"，downloadOnly:false）。
+   * 命令侧复核：downloadOnly 必须显式为 false、不得携带原包 files/
+   * includeObjects/expectedFiles、版本快照身份坐标（含源节点）与命令身份
+   * 一致、targetRoot 必须等于本节点上报的下载根；local-fs 的 rootRef 已
+   * 包含任务子目录，只拼接一次，声明相对目录时必须与 rootRef 末端一致。
+   * 整批强核验、选择展开、摘要/数量校验、预检、暂存复读、原子发布与重试
+   * 复验由 backup.js 的 restoreOriginals 完成；失败回执携带脱敏 error 与
+   * 批次清单内的 failedPaths（至多 20 项）。
+   */
+  async executeRestoreOriginals(command, payload) {
+    let restoreJobId = null;
+    let versionId = null;
+    let manifestDigest = null;
+    let selectionDigest = null;
+    try {
+      if (payload.downloadOnly !== false) {
+        throw new AgentError('INVALID_COMMAND', 'mode:original 命令必须显式声明 downloadOnly:false');
+      }
+      for (const field of ['files', 'includeObjects', 'expectedFiles']) {
+        if (payload[field] !== undefined) {
+          throw new AgentError('INVALID_COMMAND', `mode:original 命令不得携带原包下载字段 ${field}`);
+        }
+      }
+      restoreJobId = requiredCommandText(payload.restoreJobId, 'restoreJobId', 128);
+      const identity = restoreDownloadIdentity(payload);
+      versionId = identity.versionId;
+      const { runId, subdirectory } = identity;
+      manifestDigest = typeof payload.manifestDigest === 'string' ? payload.manifestDigest : null;
+      selectionDigest = typeof payload.selectionDigest === 'string' ? payload.selectionDigest : null;
+      const task = this.findTask(payload);
+      const taskId = typeof payload.taskId === 'string' && payload.taskId !== ''
+        ? requiredCommandText(payload.taskId, 'taskId', 128)
+        : taskIdOf(task) || null;
+      // 源节点坐标：优先版本快照（中心下发的批次身份），命令不得依赖本机
+      // 绑定推断；缺失时 fail closed，复核由 restoreOriginals 对照描述符完成。
+      const versionSnapshot = payload.versionSnapshot && typeof payload.versionSnapshot === 'object'
+        && !Array.isArray(payload.versionSnapshot) ? payload.versionSnapshot : null;
+      const sourceNodeId = optionalCommandText(
+        versionSnapshot?.nodeId ?? payload.sourceNodeId ?? payload.taskSnapshot?.nodeId ?? payload.task?.nodeId,
+        '源节点坐标',
+        128,
+      );
+      if (versionSnapshot) {
+        if (versionSnapshot.versionId !== versionId || versionSnapshot.runId !== runId
+          || (taskId !== null && versionSnapshot.taskId !== undefined && versionSnapshot.taskId !== taskId)
+          || (typeof versionSnapshot.manifestDigest === 'string' && versionSnapshot.manifestDigest !== payload.manifestDigest)
+          || (typeof versionSnapshot.provider === 'string' && versionSnapshot.provider !== (payload.provider || task?.provider))) {
+          throw new AgentError('INVALID_COMMAND', '版本快照与命令身份字段不一致，拒绝执行原文件恢复');
+        }
+      }
+      if (taskId === null || sourceNodeId === null) {
+        throw new AgentError('INVALID_COMMAND', '原文件恢复命令必须携带任务与源节点坐标以复核批次归属');
+      }
+      const targetPath = payload.targetPath === undefined || payload.targetPath === null || payload.targetPath === ''
+        ? null : safeDownloadTargetPath(payload.targetPath);
+      const downloadRoot = await this.reportedDownloadRoot();
+      if (!downloadRoot) {
+        throw new AgentError('INVALID_COMMAND', '本节点没有可写的备份下载目录，无法执行原文件恢复', {
+          retryable: false,
+          remediation: '请在目标节点配置 AGENT_DOWNLOAD_ROOT 指向备份源范围以外的可写目录',
+        });
+      }
+      if (typeof payload.targetRoot !== 'string' || !payload.targetRoot || payload.targetRoot !== downloadRoot) {
+        throw new AgentError('INVALID_COMMAND', 'targetRoot 与本节点上报的备份下载目录不一致，拒绝执行');
+      }
+      // 与备份/暂存恢复同一判定：显式 local-fs 只读本地仓库；显式云盘意图
+      // 必须与当前绑定 Provider 一致且具备读取能力，否则 fail closed。
+      const usesCloudRestore = usesBoundCloudProvider(task, payload, this.provider, this.config, 'readDescriptor');
+      assertBoundCloudProvider(task, payload, this.provider, this.config, 'readDescriptor', '云盘恢复');
+      if (usesCloudRestore) await useCloudAccount(this.provider, payload, task);
+      let repositoryRoot = localRepositoryRoot(this.config, payload, task);
+      if (!usesCloudRestore) {
+        if (payload.rootRef) {
+          // local-fs：中心下发的 rootRef 已包含任务子目录，只拼接一次；
+          // 声明了相对目录时必须与 rootRef 末端一致，双重拼接直接拒绝。
+          if (subdirectory) {
+            const suffix = `${path.sep}${subdirectory}`;
+            if (repositoryRoot !== subdirectory && !repositoryRoot.endsWith(suffix)) {
+              throw new AgentError('INVALID_COMMAND', 'local-fs rootRef 必须已包含任务相对目录，不得二次拼接');
+            }
+          }
+        } else if (subdirectory) {
+          repositoryRoot = safeJoin(repositoryRoot, subdirectory, 'subdirectory');
+        }
+      }
+      const result = await restoreOriginals({
+        provider: usesCloudRestore ? this.provider : undefined,
+        repositoryRoot: usesCloudRestore ? undefined : repositoryRoot,
+        masterKey: this.config.masterKey,
+        versionId,
+        subdirectory: usesCloudRestore ? subdirectory : '',
+        paths: payload.paths,
+        manifestDigest: payload.manifestDigest,
+        selectionDigest: payload.selectionDigest,
+        fileCount: payload.fileCount,
+        directoryCount: payload.directoryCount,
+        sizeBytes: payload.sizeBytes,
+        downloadRoot,
+        targetPath,
+        commandId: command.id,
+        restoreJobId,
+        taskId,
+        sourceNodeId,
+        reservedBytes: this.config.spoolReservedBytes || 64 * 1024 * 1024,
+      });
+      return {
+        succeeded: true,
+        result,
+        message: `原文件已恢复到 ${result.targetDir}；文件 ${result.fileCount} 个、目录 ${result.directoryCount} 个、`
+          + `${result.sizeBytes} 字节，复读核验通过`,
+      };
+    } catch (error) {
+      const failure = publicError(error);
+      const failedPaths = Array.isArray(error?.failedPaths)
+        ? error.failedPaths.filter((value) => typeof value === 'string').slice(0, 20)
+        : [];
+      return {
+        succeeded: false,
+        result: {
+          mode: 'original',
+          commandId: command.id,
+          ...(restoreJobId ? { restoreJobId } : {}),
+          ...(versionId ? { versionId } : {}),
+          ...(manifestDigest ? { manifestDigest } : {}),
+          ...(selectionDigest ? { selectionDigest } : {}),
+          error: failure,
+          ...(failedPaths.length > 0 ? { failedPaths } : {}),
+        },
+        message: `${failure.code}: ${failure.message}`,
+      };
+    }
   }
 
   /**

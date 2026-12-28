@@ -4,15 +4,15 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-27T11:19:51.492Z",
+  "generatedAt": "2026-12-27T23:38:33.091Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
   "providersSeparated": {
     "count": 10
   },
-  "publicFileCount": 272,
-  "privateFileCount": 509,
+  "publicFileCount": 279,
+  "privateFileCount": 512,
   "publicSourceManifest": [
     {
       "path": "admin-prototype/index.html",
@@ -21,13 +21,13 @@
     },
     {
       "path": "admin-prototype/package-lock.json",
-      "bytes": 64539,
-      "sha256": "d4c9a713a8c375dda5e621696b3c8f2f0f59c5d9e3b27371bd195c3c4f607ec2"
+      "bytes": 64537,
+      "sha256": "ac98ea920e562b7d587d1d6287cb1d1c449f75db7acab618917843d28f3677f5"
     },
     {
       "path": "admin-prototype/package.json",
-      "bytes": 1355,
-      "sha256": "a662d404a8a6079e1a80618bd2e0d5eb9cf76c4557e165201679226e650e776b"
+      "bytes": 1354,
+      "sha256": "c645b03c2d654b8238e596abb3d786e2b226ba61ce3ea815e601308eaf1b513f"
     },
     {
       "path": "admin-prototype/src/App.vue",
@@ -226,8 +226,8 @@
     },
     {
       "path": "admin-prototype/src/stores/workspace.ts",
-      "bytes": 24680,
-      "sha256": "f8987de6d32ae2ef72f628e6b00f9bc89ccc56bb5d5564abac8d603b524f0ede"
+      "bytes": 25535,
+      "sha256": "ab3c227d53c61db724d7f5067035a451ca569961a3b615fb6e3f011895bf1383"
     },
     {
       "path": "admin-prototype/src/styles/main.css",
@@ -293,6 +293,11 @@
       "path": "admin-prototype/src/utils/node-installer.ts",
       "bytes": 3505,
       "sha256": "db07ef00857308750f5f67496a64ca3e77d0b626ad230cf681d01643c3ddce38"
+    },
+    {
+      "path": "admin-prototype/src/utils/original-restore.ts",
+      "bytes": 24009,
+      "sha256": "6ae14a7525742f37ff648817234d50607f28fe60de7b4bc029df2c7e45a496f6"
     },
     {
       "path": "admin-prototype/src/utils/package-target.ts",
@@ -386,8 +391,8 @@
     },
     {
       "path": "admin-prototype/src/views/workspace/RecoveryPage.vue",
-      "bytes": 19689,
-      "sha256": "ae05c1b3bd2bcd3bc14dc54f7cc04a3de2ca39b4969ea0383337b74c61d6d858"
+      "bytes": 37261,
+      "sha256": "6669e4d21a5cdc8b02d0190fc1ede4c0362b3d02895c858d617feb9da50f2e51"
     },
     {
       "path": "admin-prototype/src/views/workspace/RunsPage.vue",
@@ -423,6 +428,11 @@
       "path": "admin-prototype/test/node-installer.test.mjs",
       "bytes": 2789,
       "sha256": "cf0e3cd3f442be5591f2a81f9250056e35192286811ff71a5641d2b070be34de"
+    },
+    {
+      "path": "admin-prototype/test/original-restore.test.mjs",
+      "bytes": 33263,
+      "sha256": "5bd1420d81094f5abcb2d696c0a4b1c106af8f5dbd58da97d6461e22ee6ba0ad"
     },
     {
       "path": "admin-prototype/test/provider-availability.test.mjs",
@@ -486,13 +496,13 @@
     },
     {
       "path": "agent/package.json",
-      "bytes": 1024,
-      "sha256": "72bdf7e20bcc27c5902db3c17270edfd66c0c38a495810c7b53fb3f33a143cd4"
+      "bytes": 1080,
+      "sha256": "b5d88120b75a4d154df1e5958d67615478e043abc01b6f58ab064477cf7916d6"
     },
     {
       "path": "agent/src/agent.js",
-      "bytes": 184322,
-      "sha256": "17c081ff4953fc31c5d1c83dbc3a3c32681da2da430bdeba16ea07e24fa6aa90"
+      "bytes": 192373,
+      "sha256": "909415936fe7b3b7a9423e2a47c7d89cd7018b99d0d3ac211c7b6a3f78332388"
     },
     {
       "path": "agent/src/backup-zip.js",
@@ -501,8 +511,8 @@
     },
     {
       "path": "agent/src/backup.js",
-      "bytes": 68307,
-      "sha256": "2b347293348bb24c541fa63c337e93c508a6a097fb34ffb2363126643aee05cb"
+      "bytes": 94868,
+      "sha256": "1cb8a24164eb5e2a31791013e28c6f06efa96240c7cb57ba027f496378ae974b"
     },
     {
       "path": "agent/src/capacity.js",
@@ -690,9 +700,19 @@
       "sha256": "062a54c553192a015c46b43f6ad7db4b6b7fb00e693201f832654d68182d352f"
     },
     {
+      "path": "agent/test/offline-media.test.js",
+      "bytes": 21231,
+      "sha256": "f2b8953a3a1166feeddb5f153fb18c3ded8da085e155fa7e7e69d1080fd06718"
+    },
+    {
       "path": "agent/test/offline-schedule.test.js",
       "bytes": 5886,
       "sha256": "d47084ed0cfd25790607fbcf67d90707ad5ce0e3b536257148b25a057b185691"
+    },
+    {
+      "path": "agent/test/original-restore.test.js",
+      "bytes": 37214,
+      "sha256": "3668ce8d9a0196936001adc68612e3f4ed93801e3822ed5669c05bb06a6861d1"
     },
     {
       "path": "agent/test/plugin-sync-e2e.test.js",
@@ -761,13 +781,13 @@
     },
     {
       "path": "server/package.json",
-      "bytes": 1793,
-      "sha256": "55627b0fed3d6db6a3e23ac2501cd782f80077b8e7e77ece5f39b63a7b85cd0f"
+      "bytes": 1854,
+      "sha256": "f984f832e5076593d5636816a5b8df2f3359e20a3d026ecf00055f24b6126eda"
     },
     {
       "path": "server/src/app.js",
-      "bytes": 52363,
-      "sha256": "8827198be51f6dea1c1f2b1e1f9fdf7656b0f5dbf41a58be9552c5c8ba6e4d04"
+      "bytes": 53249,
+      "sha256": "f8fc18aaee95f721b21ad26f5cc25583cb74de703d34332639a17d09ada7c0c3"
     },
     {
       "path": "server/src/auth.js",
@@ -866,8 +886,8 @@
     },
     {
       "path": "server/src/services/agent.js",
-      "bytes": 41223,
-      "sha256": "e35ce94a11ec0556238ebe6cf4301fd954be62e533e9ccf49fe73cb1130ff438"
+      "bytes": 41609,
+      "sha256": "33fd83ca75f27b643ae6a11aa3006d71a71538606b5d569e6fafd3fdb35f062a"
     },
     {
       "path": "server/src/services/apprise-bridge.py",
@@ -896,8 +916,8 @@
     },
     {
       "path": "server/src/services/control.js",
-      "bytes": 60219,
-      "sha256": "cf51199be4ad7ecc5532c166ed8c6e7766b997a13f9229a60532d65610cc07aa"
+      "bytes": 60762,
+      "sha256": "cbc27073dbd2b0b79ee5731364c41a46d7bf6c363953914b2da1a2213d694f23"
     },
     {
       "path": "server/src/services/direct-storage-auth.js",
@@ -911,8 +931,8 @@
     },
     {
       "path": "server/src/services/idempotency.js",
-      "bytes": 1592,
-      "sha256": "773f3714ed9d1c7fd41315bb27b17eba3d22b6fa2d980297307898d66a9f6c06"
+      "bytes": 1826,
+      "sha256": "56005d7406fcb11e3953c08dfcfbf6f177348a8023c09e84f156b3e57a38d355"
     },
     {
       "path": "server/src/services/installer.js",
@@ -933,6 +953,11 @@
       "path": "server/src/services/organization-settings.js",
       "bytes": 4384,
       "sha256": "1b2ea929b21e488cb60f78e768915ea98c32665e4f54386e1f01b77e5724e218"
+    },
+    {
+      "path": "server/src/services/original-restore.js",
+      "bytes": 23016,
+      "sha256": "243f84ff34217175374ec415c3fa5fe9c86f2be42651f8b004c7d10056dcfa70"
     },
     {
       "path": "server/src/services/package-targets.js",
@@ -1200,6 +1225,16 @@
       "sha256": "0ce9eb655a94b09f2905ca2685bf0f18358efa7e3a60e16f0743106ace7ffc24"
     },
     {
+      "path": "server/test/original-restore.test.js",
+      "bytes": 42723,
+      "sha256": "2f85dab7ab3620444e889e264cd0cef07dc553fc7bacb9bef18d6f0cf5944a27"
+    },
+    {
+      "path": "server/test/original-roundtrip.test.js",
+      "bytes": 29831,
+      "sha256": "53e4a95bd4a0afbcdfc2263e39a3e2d185d46ef1cf179781dc3cf7b8e53ea54e"
+    },
+    {
       "path": "server/test/plugin-distribution.test.js",
       "bytes": 46622,
       "sha256": "12afcb61b33ef9f3205d94e693246b13eddf28cfd10ff328aacb3f524dab8c3d"
@@ -1433,8 +1468,8 @@
     },
     {
       "path": "server/src/services/control.js",
-      "originalSha256": "cf51199be4ad7ecc5532c166ed8c6e7766b997a13f9229a60532d65610cc07aa",
-      "adaptedSha256": "54d2ce58d0104b2a7c724de9b9750b165d44e2923bcdee42f39afff01f0eeb2e",
+      "originalSha256": "cbc27073dbd2b0b79ee5731364c41a46d7bf6c363953914b2da1a2213d694f23",
+      "adaptedSha256": "56578928b0e1da1fe393cc91c79b881b7fc1ca9cde9c33173eb1699998ad3a94",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1445,14 +1480,14 @@
     },
     {
       "path": "server/src/services/agent.js",
-      "originalSha256": "e35ce94a11ec0556238ebe6cf4301fd954be62e533e9ccf49fe73cb1130ff438",
-      "adaptedSha256": "fc3611d9ced502db82c3d61d337c354c5b40adc6840e82a87700d4ff336f52a4",
+      "originalSha256": "33fd83ca75f27b643ae6a11aa3006d71a71538606b5d569e6fafd3fdb35f062a",
+      "adaptedSha256": "92d3e9610bdd4fc4101e2984c5cff5b82f399372c66841b7dfb9890ca9ac4a76",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
       "path": "server/src/app.js",
-      "originalSha256": "8827198be51f6dea1c1f2b1e1f9fdf7656b0f5dbf41a58be9552c5c8ba6e4d04",
-      "adaptedSha256": "25aaeac05a1a8b1f94f3c4a3e1ea76dd18bd15469661f46cd43f8b82b25ea35b",
+      "originalSha256": "f8fc18aaee95f721b21ad26f5cc25583cb74de703d34332639a17d09ada7c0c3",
+      "adaptedSha256": "8651251a232b50ede137c9b50df93b2890508d84c20e70e2e1f38892e64d3b33",
       "reason": "local-fs-only core with explicit signed-external-plugin boundaries"
     },
     {
@@ -1503,7 +1538,7 @@
     }
   ],
   "privateSourceManifest": {
-    "count": 505,
+    "count": 508,
     "note": "完整清单仅保存在私有仓库 EXPORT-REPORT.json"
   },
   "excludedDirectories": {
@@ -1513,16 +1548,16 @@
     }
   },
   "excludedFromPublic": {
-    "count": 928,
+    "count": 931,
     "reasons": {
       "not-in-strict-export-allowlists": 472,
-      "private-provider-protocol-test-or-doc-snapshot": 454,
+      "private-provider-protocol-test-or-doc-snapshot": 457,
       "sensitive-file-denied": 2
     }
   },
   "publicUnresolvedImports": [],
   "privateUnresolvedImports": {
-    "count": 406
+    "count": 408
   },
   "verification": {
     "publicUnresolvedImports": 0,
@@ -1541,8 +1576,8 @@
   "secretScan": {
     "public": {
       "status": "PASS",
-      "scannedFiles": 272,
-      "totalFiles": 272,
+      "scannedFiles": 279,
+      "totalFiles": 279,
       "findings": [],
       "reviewFindings": [],
       "reviewedTestFixtures": 55,

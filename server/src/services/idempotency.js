@@ -3,11 +3,16 @@ import { canonicalize } from '../lib/json.js'
 import { ApiError } from '../lib/errors.js'
 import { nowIso, transaction } from '../db.js'
 
-export function idempotent(db, auth, route, key, body, status, callback) {
+/**
+ * 通用幂等事务封装。可选 assertAccess 在事务内、查询幂等记录前执行，
+ * 用于按当前资源归属复核权限；未传入时保持原有行为。
+ */
+export function idempotent(db, auth, route, key, body, status, callback, assertAccess) {
   if (key !== undefined && (!/^[A-Za-z0-9._:-]{1,128}$/.test(key))) {
     throw new ApiError(400, 'INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key 格式无效')
   }
   return transaction(db, () => {
+    if (assertAccess) assertAccess()
     if (key) {
       const requestHash = createHash('sha256').update(canonicalize(body)).digest('hex')
       const existing = db.prepare('SELECT * FROM idempotency_keys WHERE actor_id=? AND route=? AND key=?').get(auth.user.id, route, key)

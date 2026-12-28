@@ -170,6 +170,9 @@ export interface BackupVersion extends PackageTargetDto {
   summary: string
   runId: string
   manifest: Array<{ path: string; files: string; size: string }>
+  /** 批次加密快照（服务端 snapshotEncryptionDto）：true 加密，null/缺省为旧格式快照。 */
+  encrypted?: boolean | null
+  encryptionLegacy?: boolean
   /** 云端备份对象清单（严格白名单，非 manifest 源文件）：id/name/path 必含，sizeBytes/sha256/kind 可选。 */
   objects?: Array<{ id: string; name: string; path: string; sizeBytes?: number | null; sha256?: string | null; kind?: string | null }>
   objectPaths?: string[]
@@ -192,7 +195,18 @@ export interface RecoveryItem {
   operator: string
   reviewed: boolean
   operation?: string | null
+  /** 只下载作业（下载备份包）为 true；原文件恢复作业为 false。 */
+  downloadOnly?: boolean
   files?: string[]
+  /** 机器状态码（协议字段）；服务端中文状态在 status。 */
+  statusCode?: string | null
+  /** 节点上报的备份下载根目录（绝对路径）。 */
+  targetRoot?: string | null
+  /** 成功回执（原文件恢复：fileCount/directoryCount/sizeBytes/targetDir/verified 等）。 */
+  result?: Record<string, unknown> | null
+  /** 失败回执（脱敏 error:{code,message,failedPaths}）。 */
+  error?: { code?: string; message?: string; failedPaths?: string[]; [key: string]: unknown } | null
+  progress?: Record<string, unknown> | null
   checks: Array<{ label: string; result: string; detail: string }>
   timeline: Array<{ time: string; title: string; detail: string; tone: Tone }>
 }

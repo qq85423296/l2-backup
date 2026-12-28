@@ -4,7 +4,7 @@
   "buildabilityClaimed": false,
   "testsClaimedPassed": false,
   "commitOrPushPerformed": false,
-  "generatedAt": "2026-12-28T13:49:48.813Z",
+  "generatedAt": "2026-12-28T14:03:28.435Z",
   "sourceRoot": ".",
   "snapshotConsistency": "Per-file reads only; concurrent runtime edits are not an atomic source snapshot",
   "publicRepository": "repositories/open/l2-backup",
@@ -771,8 +771,8 @@
     },
     {
       "path": "scripts/build-agent-installer.mjs",
-      "bytes": 3387,
-      "sha256": "07a1fe391c028ce339f7122a57f31e0c5cdfaaf1d4c8afad4a1ef9e1c39b3314"
+      "bytes": 3473,
+      "sha256": "7dc9ce269af43f6abf3f05253ee7bad64d1b7d771248a17332bb1f97aefe99f6"
     },
     {
       "path": "scripts/build-core-update.mjs",

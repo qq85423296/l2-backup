@@ -32,6 +32,7 @@ const required = [
   'server/src/services/plugin-distribution.js',
   'server/src/services/resource-names.js',
   'server/src/services/audit-chain.js',
+  'server/src/services/gateway-access.js',
   'server/src/policy.js',
   'server/src/db.js',
   'server/src/lib/json.js',
@@ -55,6 +56,7 @@ execFileSync('tar', [
   'server/src/services/plugin-distribution.js',
   'server/src/services/resource-names.js',
   'server/src/services/audit-chain.js',
+  'server/src/services/gateway-access.js',
   'server/src/policy.js', 'server/src/db.js', 'server/src/lib',
 ], { stdio: 'inherit' })
 renameSync(pendingArchive, archive)

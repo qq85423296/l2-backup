@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlarmClock, ArrowRight, CircleCheck, Connection, List, Plus, Refresh, Warning } from '@element-plus/icons-vue'
+import { AlarmClock, ArrowRight, CircleCheck, Connection, FolderOpened, List, Plus, Refresh, Warning } from '@element-plus/icons-vue'
 import PageHeader from '../../components/PageHeader.vue'
 import MetricCard from '../../components/MetricCard.vue'
 import PanelCard from '../../components/PanelCard.vue'
@@ -14,13 +14,20 @@ import { ElMessage } from 'element-plus'
 import { isRealMode } from '../../config/runtime'
 import { refreshWorkspace } from '../../stores/live'
 import { apiFetch } from '../../services/api'
+import { createDirectoryPickerFlow, directoryPickerBridgeAvailable } from '../../utils/directory-picker'
 
 const router = useRouter()
 const isMobile = useMediaQuery('(max-width: 767px)')
 const refreshing = ref(false)
 const gatewayRefreshing = ref(false)
+const gatewayPicking = ref(false)
 const gateway = computed(() => workspaceState.gateway)
 const gatewayReady = computed(() => Boolean(gateway.value?.authorizedPaths?.length))
+// 宿主包装方在 Vue 启动前注册 window.l2DirectoryPicker；存在该桥接时才提供内嵌选择入口。
+const gatewayPickerReady = computed(() => directoryPickerBridgeAvailable())
+const gatewayPickerGuide = computed(() => gatewayPickerReady.value
+  ? '请点击“选择授权目录”选择要保护的目录；也可以先在应用设置中完成授权，再点击刷新目录授权。系统会按当前用户身份校验目录权限，不会展示其他用户的目录。'
+  : '请在应用设置中为本应用添加要保护的目录，然后点击刷新目录授权。系统会按当前用户身份校验目录权限，不会展示其他用户的目录。')
 const pendingAlerts = computed(() => workspaceState.alerts.filter((alert) => ['未处理', '跟进中'].includes(alert.status)))
 const onlineCount = computed(() => workspaceState.nodes.filter((node) => isRealMode ? node.status === '在线' : node.status !== '状态未知').length)
 const unknownNodeCount = computed(() => workspaceState.nodes.filter((node) => node.status === '状态未知').length)
@@ -81,6 +88,29 @@ async function refreshGatewayDirectories() {
     gatewayRefreshing.value = false
   }
 }
+
+const gatewayPickerFlow = createDirectoryPickerFlow({
+  syncDirectories: () => apiFetch('/api/v1/gateway/directories', { method: 'POST', json: {} }),
+  refreshWorkspace: () => refreshWorkspace(),
+})
+
+async function pickGatewayDirectory() {
+  if (gatewayPicking.value) return
+  gatewayPicking.value = true
+  try {
+    // start() 在用户手势调用链内同步发起桥接调用；取消不报错，重复点击由单飞忽略。
+    const result = await gatewayPickerFlow.start()
+    if (result.kind === 'granted') {
+      ElMessage.success('已更新目录授权，以服务器最新授权为准')
+    } else if (result.kind === 'failed') {
+      ElMessage.error(result.message)
+    } else if (result.kind === 'unavailable') {
+      ElMessage.warning(result.message)
+    }
+  } finally {
+    gatewayPicking.value = false
+  }
+}
 </script>
 
 <template>
@@ -93,11 +123,14 @@ async function refreshGatewayDirectories() {
       </template>
     </PageHeader>
 
-    <PanelCard v-if="isRealMode && gateway?.enabled" title="本机备份设置" subtitle="先授权目录，再选择目标位置和备份策略；授权仅对当前飞牛用户生效">
+    <PanelCard v-if="isRealMode && gateway?.enabled" title="本机备份设置" subtitle="先授权目录，再选择目标位置和备份策略；授权仅对当前用户生效">
       <div v-if="!gatewayReady" class="gateway-setup">
         <ElAlert type="warning" :closable="false" show-icon title="还没有已授权的目录"
-          description="请在飞牛应用设置中为本应用添加要保护的目录，然后点击刷新。系统会按当前用户身份校验目录权限，不会展示其他用户的目录。" />
-        <ElButton type="primary" :loading="gatewayRefreshing" @click="refreshGatewayDirectories">刷新目录授权</ElButton>
+          :description="gatewayPickerGuide" />
+        <div class="gateway-setup__actions">
+          <ElButton v-if="gatewayPickerReady" type="primary" :icon="FolderOpened" :loading="gatewayPicking" @click="pickGatewayDirectory">选择授权目录</ElButton>
+          <ElButton :type="gatewayPickerReady ? 'default' : 'primary'" :loading="gatewayRefreshing" @click="refreshGatewayDirectories">刷新目录授权</ElButton>
+        </div>
       </div>
       <div v-else class="gateway-setup">
         <p class="gateway-setup__summary">已授权 {{ gateway.authorizedPaths.length }} 个目录；目标位置使用你的本机备份空间，备份策略由你创建的任务决定。撤销目录授权后，相关任务会自动暂停。</p>
@@ -106,6 +139,7 @@ async function refreshGatewayDirectories() {
         </ul>
         <div class="gateway-setup__actions">
           <ElButton type="primary" :icon="Plus" @click="router.push('/app/tasks?create=1')">设置备份策略</ElButton>
+          <ElButton v-if="gatewayPickerReady" :icon="FolderOpened" :loading="gatewayPicking" @click="pickGatewayDirectory">选择授权目录</ElButton>
           <ElButton :loading="gatewayRefreshing" @click="refreshGatewayDirectories">刷新目录授权</ElButton>
         </div>
       </div>

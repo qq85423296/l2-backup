@@ -245,6 +245,391 @@ test('网关模式目录授权、跨用户隔离与撤权暂停', async t => {
   assert.equal(csrfB.length > 0, true)
 })
 
+test('网关模式两名普通用户个人与共享目录的授权过滤、幂等刷新和单向撤权隔离', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'l2-gateway-shared-'))
+  const personalDirA = path.join(directory, 'personal-a')
+  const personalDirB = path.join(directory, 'personal-b')
+  const sharedDir = path.join(directory, 'shared')
+  const deniedDir = path.join(directory, 'denied')
+  const repository = path.join(directory, 'repository')
+  for (const item of [personalDirA, personalDirB, sharedDir, deniedDir, repository]) fs.mkdirSync(item)
+  const apiSocket = abstractSocket('l2-shared-api')
+  const gatewaySocket = abstractSocket('l2-shared-gateway')
+  const token = 'gateway-shared-test-token-1234567890'
+  const state = {
+    token,
+    folders: {
+      1000: [personalDirA, sharedDir, deniedDir, sharedDir, `${sharedDir}/../outside`],
+      1001: [personalDirB, sharedDir, deniedDir],
+    },
+    acl: new Map([
+      [personalDirA, { readable: true, writable: false, deletable: false }],
+      [personalDirB, { readable: true, writable: false, deletable: false }],
+      [sharedDir, { readable: true, writable: true, deletable: false }],
+      [deniedDir, { readable: false, writable: true, deletable: true }],
+    ]),
+  }
+  const apiServer = http.createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/api/v1/trimapp' || req.headers.authorization !== `Bearer ${state.token}`) {
+      res.writeHead(403, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ code: 403, msg: 'denied', data: null }))
+      return
+    }
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (body.appName !== 'l2-backup-test') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ reqId: body.reqId, code: 400, msg: 'app mismatch', data: null }))
+      return
+    }
+    let data = null
+    if (body.req === 'folders.list') {
+      data = { paths: state.folders[body.data?.uid] ?? [] }
+    } else if (body.req === 'acl.check') {
+      const paths = Array.isArray(body.data?.path) ? body.data.path : [body.data?.path]
+      data = paths.filter(Boolean).map(item => ({
+        path: item,
+        ...(state.acl.get(item) || { readable: false, writable: false, deletable: false }),
+      }))
+    } else {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ reqId: body.reqId, code: 404, msg: 'unknown request', data: null }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ reqId: body.reqId, code: 0, msg: '', data }))
+  })
+  await listenUnix(apiServer, apiSocket)
+  const previousToken = process.env.L2_GATEWAY_API_TOKEN
+  process.env.L2_GATEWAY_API_TOKEN = token
+  const config = loadConfig({
+    CONTROL_DB_PATH: path.join(directory, 'control.db'),
+    BOOTSTRAP_AGENT_TOKEN: 'gateway-shared-bootstrap-token-1234567890',
+    BOOTSTRAP_SOURCE_ROOTS: [personalDirA, personalDirB, sharedDir, deniedDir].join(','),
+    BOOTSTRAP_REPOSITORY_ROOT: repository,
+    BOOTSTRAP_NODE_ID: 'local-agent',
+    SCHEDULER_INTERVAL_MS: '3600000',
+    COOKIE_SECURE: 'false',
+    CONTROL_BACKUP_KEY: '33'.repeat(32),
+    L2_PLUGIN_DIR: path.join(directory, 'plugins'),
+    L2_GATEWAY_MODE: 'true',
+    L2_GATEWAY_SOCKET: gatewaySocket,
+    L2_GATEWAY_PREFIX: '/app/l2-backup',
+    L2_GATEWAY_API_SOCKET: apiSocket,
+    L2_GATEWAY_REFRESH_INTERVAL_MS: '3600000',
+    L2_GATEWAY_APP_NAME: 'l2-backup-test',
+  })
+  const app = await createControlPlane(config)
+  await listenUnix(app.server, gatewaySocket)
+  t.after(async () => {
+    await app.close().catch(() => {})
+    await closeServer(apiServer)
+    if (previousToken === undefined) delete process.env.L2_GATEWAY_API_TOKEN
+    else process.env.L2_GATEWAY_API_TOKEN = previousToken
+    fs.rmSync(directory, { recursive: true, force: true })
+  })
+
+  const route = '/app/l2-backup/api/v1'
+  const identityA = identity(1000, 'alice')
+  const identityB = identity(1001, 'bob')
+  const meA = await unixRequest(gatewaySocket, 'GET', `${route}/auth/me`, { headers: identityA })
+  const meB = await unixRequest(gatewaySocket, 'GET', `${route}/auth/me`, { headers: identityB })
+  assert.equal(meA.status, 200)
+  assert.equal(meB.status, 200)
+  assert.equal(meA.body.data.user.role, 'user')
+  assert.equal(meB.body.data.user.role, 'user')
+  const csrfA = meA.body.data.csrfToken
+  const csrfB = meB.body.data.csrfToken
+  assert.ok(csrfA)
+  assert.ok(csrfB)
+  assert.notEqual(meA.body.data.user.id, meB.body.data.user.id)
+
+  const expectedA = [personalDirA, sharedDir].sort()
+  const expectedB = [personalDirB, sharedDir].sort()
+  const dirsA = await unixRequest(gatewaySocket, 'GET', `${route}/gateway/directories?refresh=1`, { headers: identityA })
+  const dirsB = await unixRequest(gatewaySocket, 'GET', `${route}/gateway/directories?refresh=1`, { headers: identityB })
+  assert.equal(dirsA.status, 200)
+  assert.equal(dirsB.status, 200)
+  assert.deepEqual(dirsA.body.data.items.map(item => item.path).sort(), expectedA)
+  assert.deepEqual(dirsB.body.data.items.map(item => item.path).sort(), expectedB)
+  assert.equal(dirsA.body.data.revoked, 0)
+  assert.equal(dirsB.body.data.revoked, 0)
+  assert.deepEqual(dirsA.body.data.pausedTaskIds, [])
+  assert.deepEqual(dirsB.body.data.pausedTaskIds, [])
+  assert.deepEqual(dirsA.body.data.items.find(item => item.path === sharedDir), {
+    path: sharedDir, readable: true, writable: true, deletable: false,
+  })
+  assert.deepEqual(dirsB.body.data.items.find(item => item.path === sharedDir), {
+    path: sharedDir, readable: true, writable: true, deletable: false,
+  })
+  assert.equal(dirsA.body.data.items.some(item => item.path === deniedDir), false)
+  assert.equal(dirsB.body.data.items.some(item => item.path === deniedDir), false)
+  assert.ok(dirsA.body.data.localNodeId)
+  assert.equal(dirsA.body.data.localNodeId, dirsB.body.data.localNodeId)
+  assert.ok(dirsA.body.data.storageAccountId)
+  assert.ok(dirsB.body.data.storageAccountId)
+  assert.notEqual(dirsA.body.data.storageAccountId, dirsB.body.data.storageAccountId)
+  const nodeId = dirsA.body.data.localNodeId
+  const accountA = dirsA.body.data.storageAccountId
+  const accountB = dirsB.body.data.storageAccountId
+
+  // 重复刷新必须幂等：不重复创建节点/存储账号，不误撤权或暂停任务。
+  const refreshABefore = await unixRequest(gatewaySocket, 'POST', `${route}/gateway/directories`, {
+    headers: { ...identityA, 'x-csrf-token': csrfA }, body: {},
+  })
+  const refreshBBefore = await unixRequest(gatewaySocket, 'GET', `${route}/gateway/directories?refresh=1`, {
+    headers: identityB,
+  })
+  for (const [label, response, expected, accountId] of [
+    ['A', refreshABefore, expectedA, accountA],
+    ['B', refreshBBefore, expectedB, accountB],
+  ]) {
+    assert.equal(response.status, 200, label)
+    assert.equal(response.body.data.revoked, 0, label)
+    assert.deepEqual(response.body.data.pausedTaskIds, [], label)
+    assert.deepEqual(response.body.data.items.map(item => item.path).sort(), expected, label)
+    assert.equal(response.body.data.localNodeId, nodeId, label)
+    assert.equal(response.body.data.storageAccountId, accountId, label)
+  }
+
+  const workspaceA0 = await unixRequest(gatewaySocket, 'GET', `${route}/workspace`, { headers: identityA })
+  const workspaceB0 = await unixRequest(gatewaySocket, 'GET', `${route}/workspace`, { headers: identityB })
+  assert.equal(workspaceA0.status, 200)
+  assert.equal(workspaceB0.status, 200)
+  assert.deepEqual(workspaceA0.body.data.nodes.map(node => node.id), [nodeId])
+  assert.deepEqual(workspaceB0.body.data.nodes.map(node => node.id), [nodeId])
+  assert.deepEqual(workspaceA0.body.data.nodes[0].roots.slice().sort(), expectedA)
+  assert.deepEqual(workspaceB0.body.data.nodes[0].roots.slice().sort(), expectedB)
+  assert.deepEqual(workspaceA0.body.data.accounts.map(account => account.id), [accountA])
+  assert.deepEqual(workspaceB0.body.data.accounts.map(account => account.id), [accountB])
+  assert.equal(workspaceA0.body.data.accounts[0].ownerUserId, meA.body.data.user.id)
+  assert.equal(workspaceB0.body.data.accounts[0].ownerUserId, meB.body.data.user.id)
+  assert.deepEqual(workspaceA0.body.data.gateway.authorizedPaths.slice().sort(), expectedA)
+  assert.deepEqual(workspaceB0.body.data.gateway.authorizedPaths.slice().sort(), expectedB)
+  assert.equal(workspaceA0.body.data.gateway.localNodeId, nodeId)
+  assert.equal(workspaceB0.body.data.gateway.localNodeId, nodeId)
+  assert.equal(workspaceA0.body.data.gateway.storageAccountId, accountA)
+  assert.equal(workspaceB0.body.data.gateway.storageAccountId, accountB)
+  assert.equal(workspaceA0.body.data.tasks.length, 0)
+  assert.equal(workspaceB0.body.data.tasks.length, 0)
+
+  const taskBody = (name, sourcePaths, targetAccountId) => ({
+    name,
+    nodeId,
+    sourcePaths,
+    targetAccountId,
+    schedule: { frequency: 'daily', time: '03:00' },
+    retention: { keepLast: 2, minDays: 1, protectLatest: true },
+    encrypted: true,
+    verification: '强核验',
+    package: '目录打包 · AES-256-GCM',
+  })
+  const createTask = (headers, csrf, key, name, sourcePaths, targetAccountId) => unixRequest(gatewaySocket, 'POST', `${route}/backup-tasks`, {
+    headers: { ...headers, 'x-csrf-token': csrf, 'idempotency-key': key },
+    body: taskBody(name, sourcePaths, targetAccountId),
+  })
+
+  const createAPersonal = await createTask(identityA, csrfA, 'shared-task-a-personal', '甲个人任务', [personalDirA], accountA)
+  const createAShared = await createTask(identityA, csrfA, 'shared-task-a-shared', '甲共享任务', [sharedDir], accountA)
+  const createBPersonal = await createTask(identityB, csrfB, 'shared-task-b-personal', '乙个人任务', [personalDirB], accountB)
+  const createBShared = await createTask(identityB, csrfB, 'shared-task-b-shared', '乙共享任务', [sharedDir], accountB)
+  for (const response of [createAPersonal, createAShared, createBPersonal, createBShared]) assert.equal(response.status, 201)
+  const taskAPersonal = createAPersonal.body.data.task
+  const taskAShared = createAShared.body.data.task
+  const taskBPersonal = createBPersonal.body.data.task
+  const taskBShared = createBShared.body.data.task
+  assert.deepEqual(taskAShared.sourcePaths, [sharedDir])
+  assert.deepEqual(taskBShared.sourcePaths, [sharedDir])
+  assert.equal(taskAPersonal.targetAccountId, accountA)
+  assert.equal(taskAShared.targetAccountId, accountA)
+  assert.equal(taskBPersonal.targetAccountId, accountB)
+  assert.equal(taskBShared.targetAccountId, accountB)
+  assert.equal(taskAPersonal.ownerUserId, meA.body.data.user.id)
+  assert.equal(taskBPersonal.ownerUserId, meB.body.data.user.id)
+
+  const crossPersonalA = await createTask(identityA, csrfA, 'shared-task-a-cross', '越权个人目录', [personalDirB], accountA)
+  assert.equal(crossPersonalA.status, 403)
+  assert.equal(crossPersonalA.body.code, 'SOURCE_OUTSIDE_GRANT')
+  const deniedA = await createTask(identityA, csrfA, 'shared-task-a-denied', '无效授权目录', [deniedDir], accountA)
+  assert.equal(deniedA.status, 403)
+  assert.equal(deniedA.body.code, 'SOURCE_OUTSIDE_GRANT')
+  const crossAccountA = await createTask(identityA, csrfA, 'shared-task-a-account', '越权存储账号', [sharedDir], accountB)
+  assert.equal(crossAccountA.status, 403)
+  assert.equal(crossAccountA.body.code, 'PERMISSION_DENIED')
+  const crossPersonalB = await createTask(identityB, csrfB, 'shared-task-b-cross', '越权个人目录乙', [personalDirA], accountB)
+  assert.equal(crossPersonalB.status, 403)
+  assert.equal(crossPersonalB.body.code, 'SOURCE_OUTSIDE_GRANT')
+
+  const ownAIds = [taskAPersonal.id, taskAShared.id].sort()
+  const ownBIds = [taskBPersonal.id, taskBShared.id].sort()
+  const workspaceA = await unixRequest(gatewaySocket, 'GET', `${route}/workspace`, { headers: identityA })
+  const workspaceB = await unixRequest(gatewaySocket, 'GET', `${route}/workspace`, { headers: identityB })
+  assert.equal(workspaceA.status, 200)
+  assert.equal(workspaceB.status, 200)
+  assert.deepEqual(workspaceA.body.data.tasks.map(task => task.id).sort(), ownAIds)
+  assert.deepEqual(workspaceB.body.data.tasks.map(task => task.id).sort(), ownBIds)
+  assert.ok(workspaceA.body.data.tasks.every(task => task.targetAccountId === accountA))
+  assert.ok(workspaceB.body.data.tasks.every(task => task.targetAccountId === accountB))
+  assert.deepEqual(workspaceA.body.data.nodes[0].roots.slice().sort(), expectedA)
+  assert.deepEqual(workspaceB.body.data.nodes[0].roots.slice().sort(), expectedB)
+  assert.deepEqual(workspaceA.body.data.nodes[0].associatedTaskNames.slice().sort(), ['甲个人任务', '甲共享任务'].sort())
+  assert.deepEqual(workspaceB.body.data.nodes[0].associatedTaskNames.slice().sort(), ['乙个人任务', '乙共享任务'].sort())
+  assert.equal(workspaceA.body.data.nodes[0].associatedTaskCount, 2)
+  assert.equal(workspaceB.body.data.nodes[0].associatedTaskCount, 2)
+  assert.deepEqual(workspaceA.body.data.accounts.map(account => account.id), [accountA])
+  assert.deepEqual(workspaceB.body.data.accounts.map(account => account.id), [accountB])
+  const resourcesA = workspaceA.body.data.activities.map(item => item.resource)
+  const resourcesB = workspaceB.body.data.activities.map(item => item.resource)
+  assert.ok(resourcesA.includes(taskAPersonal.id))
+  assert.ok(resourcesA.includes(taskAShared.id))
+  assert.equal(resourcesA.includes(taskBPersonal.id), false)
+  assert.equal(resourcesA.includes(taskBShared.id), false)
+  assert.ok(resourcesB.includes(taskBPersonal.id))
+  assert.ok(resourcesB.includes(taskBShared.id))
+  assert.equal(resourcesB.includes(taskAPersonal.id), false)
+  assert.equal(resourcesB.includes(taskAShared.id), false)
+  const crossTaskA = await unixRequest(gatewaySocket, 'GET', `${route}/backup-tasks/${taskBShared.id}`, { headers: identityA })
+  const crossTaskB = await unixRequest(gatewaySocket, 'GET', `${route}/backup-tasks/${taskAShared.id}`, { headers: identityB })
+  assert.equal(crossTaskA.status, 404)
+  assert.equal(crossTaskB.status, 404)
+
+  const refreshAAfterTasks = await unixRequest(gatewaySocket, 'POST', `${route}/gateway/directories`, {
+    headers: { ...identityA, 'x-csrf-token': csrfA }, body: {},
+  })
+  const refreshBAfterTasks = await unixRequest(gatewaySocket, 'GET', `${route}/gateway/directories?refresh=1`, {
+    headers: identityB,
+  })
+  for (const [label, response, expected, ownerId] of [
+    ['A', refreshAAfterTasks, expectedA, accountA],
+    ['B', refreshBAfterTasks, expectedB, accountB],
+  ]) {
+    assert.equal(response.status, 200, label)
+    assert.equal(response.body.data.revoked, 0, label)
+    assert.deepEqual(response.body.data.pausedTaskIds, [], label)
+    assert.deepEqual(response.body.data.items.map(item => item.path).sort(), expected, label)
+    assert.equal(response.body.data.localNodeId, nodeId, label)
+    assert.equal(response.body.data.storageAccountId, ownerId, label)
+  }
+  const workspaceAAfterRefresh = await unixRequest(gatewaySocket, 'GET', `${route}/workspace`, { headers: identityA })
+  const workspaceBAfterRefresh = await unixRequest(gatewaySocket, 'GET', `${route}/workspace`, { headers: identityB })
+  assert.ok(workspaceAAfterRefresh.body.data.tasks.every(task => task.enabled))
+  assert.ok(workspaceBAfterRefresh.body.data.tasks.every(task => task.enabled))
+  assert.ok(workspaceAAfterRefresh.body.data.tasks.every(task => !/授权已撤销/.test(task.lastResult)))
+  assert.ok(workspaceBAfterRefresh.body.data.tasks.every(task => !/授权已撤销/.test(task.lastResult)))
+
+  // 甲仅撤销共享目录：只暂停甲依赖共享目录的任务，个人目录任务和节点仍保留；乙不受影响。
+  state.folders[1000] = [personalDirA]
+  const revokeSharedA = await unixRequest(gatewaySocket, 'POST', `${route}/gateway/directories`, {
+    headers: { ...identityA, 'x-csrf-token': csrfA }, body: {},
+  })
+  assert.equal(revokeSharedA.status, 200)
+  assert.equal(revokeSharedA.body.data.revoked, 1)
+  assert.deepEqual(revokeSharedA.body.data.pausedTaskIds, [taskAShared.id])
+  assert.deepEqual(revokeSharedA.body.data.items.map(item => item.path), [personalDirA])
+  assert.equal(revokeSharedA.body.data.localNodeId, nodeId)
+  assert.equal(revokeSharedA.body.data.storageAccountId, accountA)
+
+  const workspaceASharedRevoked = await unixRequest(gatewaySocket, 'GET', `${route}/workspace`, { headers: identityA })
+  assert.deepEqual(workspaceASharedRevoked.body.data.nodes.map(node => node.id), [nodeId])
+  assert.deepEqual(workspaceASharedRevoked.body.data.nodes[0].roots, [personalDirA])
+  assert.deepEqual(workspaceASharedRevoked.body.data.nodes[0].sourceRoots, [personalDirA])
+  // 暂停调度保留任务及其节点关联，关联列表仍应只包含甲自己的两条任务。
+  assert.equal(workspaceASharedRevoked.body.data.nodes[0].associatedTaskCount, 2)
+  assert.deepEqual(workspaceASharedRevoked.body.data.nodes[0].associatedTaskNames.slice().sort(), ['甲个人任务', '甲共享任务'].sort())
+  const personalAfterSharedRevoke = workspaceASharedRevoked.body.data.tasks.find(task => task.id === taskAPersonal.id)
+  const sharedAfterSharedRevoke = workspaceASharedRevoked.body.data.tasks.find(task => task.id === taskAShared.id)
+  assert.equal(personalAfterSharedRevoke.enabled, true)
+  assert.equal(sharedAfterSharedRevoke.enabled, false)
+  assert.match(sharedAfterSharedRevoke.lastResult, /授权已撤销/)
+  const createASharedAfterRevoke = await createTask(identityA, csrfA, 'shared-task-a-shared-revoked', '撤权后共享任务', [sharedDir], accountA)
+  assert.equal(createASharedAfterRevoke.status, 403)
+  assert.equal(createASharedAfterRevoke.body.code, 'SOURCE_OUTSIDE_GRANT')
+  const runASharedAfterRevoke = await unixRequest(gatewaySocket, 'POST', `${route}/backup-tasks/${taskAShared.id}/runs`, {
+    headers: { ...identityA, 'x-csrf-token': csrfA, 'idempotency-key': 'shared-run-a-shared-revoked' },
+    body: {},
+  })
+  assert.equal(runASharedAfterRevoke.status, 403)
+  assert.equal(runASharedAfterRevoke.body.code, 'SOURCE_GRANT_REVOKED')
+
+  const workspaceBAfterAShared = await unixRequest(gatewaySocket, 'GET', `${route}/workspace`, { headers: identityB })
+  assert.deepEqual(workspaceBAfterAShared.body.data.nodes.map(node => node.id), [nodeId])
+  assert.deepEqual(workspaceBAfterAShared.body.data.nodes[0].roots.slice().sort(), expectedB)
+  assert.deepEqual(workspaceBAfterAShared.body.data.nodes[0].associatedTaskNames.slice().sort(), ['乙个人任务', '乙共享任务'].sort())
+  assert.equal(workspaceBAfterAShared.body.data.nodes[0].associatedTaskCount, 2)
+  assert.deepEqual(workspaceBAfterAShared.body.data.tasks.map(task => task.id).sort(), ownBIds)
+  assert.ok(workspaceBAfterAShared.body.data.tasks.every(task => task.enabled))
+  assert.ok(workspaceBAfterAShared.body.data.tasks.every(task => !/授权已撤销/.test(task.lastResult)))
+  assert.deepEqual(workspaceBAfterAShared.body.data.accounts.map(account => account.id), [accountB])
+  const resourcesBAfterAShared = workspaceBAfterAShared.body.data.activities.map(item => item.resource)
+  assert.equal(resourcesBAfterAShared.includes(taskAShared.id), false)
+  assert.equal(resourcesBAfterAShared.includes(taskAPersonal.id), false)
+  const refreshBAfterAShared = await unixRequest(gatewaySocket, 'POST', `${route}/gateway/directories`, {
+    headers: { ...identityB, 'x-csrf-token': csrfB }, body: {},
+  })
+  assert.equal(refreshBAfterAShared.status, 200)
+  assert.equal(refreshBAfterAShared.body.data.revoked, 0)
+  assert.deepEqual(refreshBAfterAShared.body.data.pausedTaskIds, [])
+  assert.deepEqual(refreshBAfterAShared.body.data.items.map(item => item.path).sort(), expectedB)
+  assert.equal(refreshBAfterAShared.body.data.localNodeId, nodeId)
+  assert.equal(refreshBAfterAShared.body.data.storageAccountId, accountB)
+  const createBSharedExtra = await createTask(identityB, csrfB, 'shared-task-b-shared-extra', '乙共享补建', [sharedDir], accountB)
+  assert.equal(createBSharedExtra.status, 201)
+  const taskBSharedExtra = createBSharedExtra.body.data.task
+  assert.deepEqual(taskBSharedExtra.sourcePaths, [sharedDir])
+  assert.equal(taskBSharedExtra.targetAccountId, accountB)
+
+  // 甲再撤销全部目录：仅甲的节点隐藏、剩余任务暂停；乙仍保留共享与个人授权并继续使用。
+  state.folders[1000] = []
+  const revokeAllA = await unixRequest(gatewaySocket, 'POST', `${route}/gateway/directories`, {
+    headers: { ...identityA, 'x-csrf-token': csrfA }, body: {},
+  })
+  assert.equal(revokeAllA.status, 200)
+  assert.equal(revokeAllA.body.data.revoked, 1)
+  assert.ok(revokeAllA.body.data.pausedTaskIds.includes(taskAPersonal.id))
+  assert.ok(revokeAllA.body.data.pausedTaskIds.includes(taskAShared.id))
+  assert.deepEqual(revokeAllA.body.data.items, [])
+  assert.equal(revokeAllA.body.data.localNodeId, null)
+  assert.equal(revokeAllA.body.data.storageAccountId, accountA)
+  const workspaceAAfterAll = await unixRequest(gatewaySocket, 'GET', `${route}/workspace`, { headers: identityA })
+  assert.equal(workspaceAAfterAll.body.data.nodes.length, 0)
+  assert.equal(workspaceAAfterAll.body.data.gateway.localNodeId, null)
+  assert.deepEqual(workspaceAAfterAll.body.data.gateway.authorizedPaths, [])
+  assert.ok(workspaceAAfterAll.body.data.tasks.every(task => !task.enabled))
+  assert.ok(workspaceAAfterAll.body.data.tasks.every(task => /授权已撤销/.test(task.lastResult)))
+  const createAAfterAll = await createTask(identityA, csrfA, 'shared-task-a-all-revoked', '全部撤权后任务', [personalDirA], accountA)
+  assert.ok([403, 404].includes(createAAfterAll.status))
+
+  const refreshBAfterAAll = await unixRequest(gatewaySocket, 'POST', `${route}/gateway/directories`, {
+    headers: { ...identityB, 'x-csrf-token': csrfB }, body: {},
+  })
+  assert.equal(refreshBAfterAAll.status, 200)
+  assert.equal(refreshBAfterAAll.body.data.revoked, 0)
+  assert.deepEqual(refreshBAfterAAll.body.data.pausedTaskIds, [])
+  assert.deepEqual(refreshBAfterAAll.body.data.items.map(item => item.path).sort(), expectedB)
+  assert.equal(refreshBAfterAAll.body.data.localNodeId, nodeId)
+  assert.equal(refreshBAfterAAll.body.data.storageAccountId, accountB)
+  const createBPersonalExtra = await createTask(identityB, csrfB, 'shared-task-b-personal-extra', '乙个人补建', [personalDirB], accountB)
+  assert.equal(createBPersonalExtra.status, 201)
+  const taskBPersonalExtra = createBPersonalExtra.body.data.task
+  const ownBFinalIds = [taskBPersonal.id, taskBShared.id, taskBSharedExtra.id, taskBPersonalExtra.id].sort()
+  const workspaceBFinal = await unixRequest(gatewaySocket, 'GET', `${route}/workspace`, { headers: identityB })
+  assert.deepEqual(workspaceBFinal.body.data.nodes.map(node => node.id), [nodeId])
+  assert.deepEqual(workspaceBFinal.body.data.nodes[0].roots.slice().sort(), expectedB)
+  assert.deepEqual(workspaceBFinal.body.data.nodes[0].associatedTaskNames.slice().sort(),
+    ['乙个人任务', '乙共享任务', '乙共享补建', '乙个人补建'].sort())
+  assert.equal(workspaceBFinal.body.data.nodes[0].associatedTaskCount, 4)
+  assert.deepEqual(workspaceBFinal.body.data.tasks.map(task => task.id).sort(), ownBFinalIds)
+  assert.ok(workspaceBFinal.body.data.tasks.every(task => task.enabled))
+  assert.ok(workspaceBFinal.body.data.tasks.every(task => task.targetAccountId === accountB))
+  assert.deepEqual(workspaceBFinal.body.data.accounts.map(account => account.id), [accountB])
+  const resourcesBFinal = workspaceBFinal.body.data.activities.map(item => item.resource)
+  assert.equal(resourcesBFinal.includes(taskAPersonal.id), false)
+  assert.equal(resourcesBFinal.includes(taskAShared.id), false)
+  assert.ok(resourcesBFinal.includes(taskBSharedExtra.id))
+  assert.ok(resourcesBFinal.includes(taskBPersonalExtra.id))
+})
+
 test('网关模式拒绝邮箱密码登录和初始化写入', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'l2-gateway-mode-'))
   const gatewaySocket = abstractSocket('l2-gateway')

@@ -192,6 +192,7 @@ const NON_RETRYABLE_RUN_ERROR_CODES = new Set([
   'UNSAFE_PATH', 'SYMLINK_NOT_ALLOWED', 'SOURCE_OUTSIDE_WHITELIST', 'UNSAFE_SOURCE_ROOT',
   'UNSAFE_SOURCE_OVERLAP', 'PATH_FORBIDDEN', 'TARGET_FORBIDDEN', 'SOURCE_CHANGED',
   'TARGET_EXISTS', 'ALREADY_RUNNING', 'NO_ELIGIBLE_FILES',
+  'CANCELLED',
 ]);
 
 /**
@@ -683,6 +684,7 @@ export class BackupAgent {
       baseUrl: config.controlUrl,
       getToken: () => this.state.getIdentity()?.agentToken,
       timeoutMs: config.requestTimeoutMs,
+      socketPath: config.controlSocket || '',
     });
     this.running = false;
     this.initialized = false;
@@ -708,6 +710,7 @@ export class BackupAgent {
     this.heartbeatInFlight = null;
     this.keepAliveTimer = null;
     this.keepAlivePromise = null;
+    this.activeRunControllers = new Map();
     this.discoveryWatchers = new Map();
     this.discoveryChain = Promise.resolve();
     this.stoppingDiscovery = false;
@@ -999,8 +1002,21 @@ export class BackupAgent {
       ...(metrics ? { metrics } : {}),
       ...(downloadRoot ? { downloadRoot } : {}),
     });
+    this.applyHeartbeatCancellations(response);
     await this.writeHealth('OK');
     return response;
+  }
+
+  applyHeartbeatCancellations(response) {
+    const cancelled = Array.isArray(response?.cancelledRuns) ? response.cancelledRuns : [];
+    for (const item of cancelled) {
+      const runId = typeof item === 'string' ? item : item?.runId;
+      const controller = typeof runId === 'string' ? this.activeRunControllers.get(runId) : null;
+      if (controller && !controller.signal.aborted) {
+        controller.abort(new AgentError('CANCELLED', '控制面要求取消正在执行的备份'));
+      }
+    }
+    return cancelled.length;
   }
 
   /**
@@ -1314,6 +1330,8 @@ export class BackupAgent {
     }
     const { accountName, taskName, nodeName: packageNodeName } = naming;
     await this.state.beginCommand(command.id, runId, { taskId });
+    const abortController = new AbortController();
+    this.activeRunControllers.set(runId, abortController);
     let outcome;
     try {
       assertBoundCloudProvider(task, payload, provider, this.config, 'createBackupDraft', '云盘备份');
@@ -1371,6 +1389,7 @@ export class BackupAgent {
         excludedRoots: [this.state.dir, this.config.restoreRoot, this.config.downloadRoot],
         maxFiles: this.config.maxBackupFiles,
         maxBytes: this.config.maxBackupBytes,
+        signal: abortController.signal,
       };
       const retryBudget = Number.isSafeInteger(this.config.backupRetryAttempts)
         && this.config.backupRetryAttempts >= 0 ? this.config.backupRetryAttempts : 0;
@@ -1388,6 +1407,7 @@ export class BackupAgent {
       let result;
       let retryWindowStartMs = null;
       for (let attempt = 1; ; attempt += 1) {
+        if (abortController.signal.aborted) throw new AgentError('CANCELLED', '备份已按请求取消');
         try {
           result = await directBackup(backupRequest);
           break;
@@ -1417,6 +1437,7 @@ export class BackupAgent {
             { attempt: attempt + 1, maxAttempts, error: publicError(error).code },
           );
           if (delayMs > 0) await sleep(delayMs);
+          if (abortController.signal.aborted) throw new AgentError('CANCELLED', '备份已按请求取消');
           // 复核：进度上报与退避等待本身也消耗时间，窗口可能已经超限；
           // 超窗后不得再多发一次尝试，进行中的长文件操作不受影响。
           if (retryTotalMs > 0 && retryClock() - retryWindowStartMs > retryTotalMs) {
@@ -1477,6 +1498,7 @@ export class BackupAgent {
       const failure = publicError(error);
       const pendingProviderOperation = providerOperationOf(error);
       if (isProviderWait(error) && pendingProviderOperation) {
+        this.activeRunControllers.delete(runId);
         const waitState = ['PROVIDER_CONFIRMATION_REQUIRED', 'PROVIDER_PLAN_EXPIRED'].includes(error.code)
           ? 'WAITING_CONFIRMATION' : 'WAITING_PROVIDER';
         const waiting = await this.state.waitCommand(command.id, {
@@ -1502,6 +1524,7 @@ export class BackupAgent {
       };
     }
     const stored = await this.state.finishCommand(command.id, outcome);
+    this.activeRunControllers.delete(runId);
     await this.ackStoredCommand(stored);
   }
 
@@ -3375,6 +3398,9 @@ export class BackupAgent {
   }
 
   offlineRunContext(now = Date.now()) {
+    if (this.config.allowOfflineRuns === false) {
+      return { allowed: false, reason: 'OFFLINE_RUNS_DISABLED' };
+    }
     if (this.provider?.type && this.provider.type !== 'local-fs') {
       return { allowed: false, reason: 'PROVIDER_REQUIRES_CONFIRMATION' };
     }

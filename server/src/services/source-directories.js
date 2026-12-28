@@ -5,6 +5,7 @@ import { nowIso, transaction } from '../db.js'
 import { audit, scopedNode } from '../policy.js'
 import { requirePermission } from './access-control.js'
 import { safeOperationError, selectOnlineNode } from './storage-common.js'
+import { effectiveSourceRoots } from './gateway-access.js'
 
 function normalizeRelativeDirectory(value = '') {
   if (value === '' || value === undefined || value === null) return ''
@@ -36,12 +37,12 @@ function browseDto(row) {
   }
 }
 
-function authorizedRoot(node, value) {
+function authorizedRoot(db, auth, node, value) {
   if (typeof value !== 'string' || !path.posix.isAbsolute(value) || value.includes('\0') || value.includes('\\')) {
     throw new ApiError(400, 'SOURCE_ROOT_INVALID', 'root 必须是节点已授权的 POSIX 绝对路径')
   }
   const root = path.posix.normalize(value)
-  const roots = JSON.parse(node.source_roots || '[]').map(item => path.posix.normalize(item))
+  const roots = effectiveSourceRoots(db, node, auth).map(item => path.posix.normalize(item))
   if (!roots.includes(root)) throw new ApiError(403, 'SOURCE_OUTSIDE_GRANT', 'root 不在节点授权根目录内')
   return root
 }
@@ -56,7 +57,7 @@ export function browseSourceDirectories(db, auth, nodeId, query, requestId) {
     return browseDto(row)
   }
   selectOnlineNode(db, auth, { permission: 'task.manage', nodeId: node.id })
-  const root = authorizedRoot(node, query.root)
+  const root = authorizedRoot(db, auth, node, query.root)
   const pathValue = normalizeRelativeDirectory(query.path)
   const id = randomUUID()
   const commandId = randomUUID()

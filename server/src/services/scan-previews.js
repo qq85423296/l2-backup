@@ -4,6 +4,7 @@ import { ApiError } from '../lib/errors.js'
 import { nowIso, transaction } from '../db.js'
 import { audit, scopedNode } from '../policy.js'
 import { hasPermission, requirePermission } from './access-control.js'
+import { effectiveSourceRoots } from './gateway-access.js'
 
 export function ensureScanPreviewSchema(db) {
   db.exec(`
@@ -27,9 +28,9 @@ export function ensureScanPreviewSchema(db) {
   `)
 }
 
-function normalizeSources(node, values) {
+function normalizeSources(db, auth, node, values) {
   if (!Array.isArray(values) || values.length < 1 || values.length > 100) throw new ApiError(400, 'SOURCE_PATHS_INVALID', 'sourcePaths 必须包含 1–100 个路径')
-  const roots = JSON.parse(node.source_roots)
+  const roots = effectiveSourceRoots(db, node, auth)
   return values.map(value => {
     if (typeof value !== 'string' || !path.posix.isAbsolute(value) || value.includes('\0') || value.includes('\\')) {
       throw new ApiError(400, 'SOURCE_PATHS_INVALID', '扫描源必须是 POSIX 绝对路径')
@@ -57,7 +58,7 @@ export function createScanPreview(db, auth, body, requestId) {
   ensureScanPreviewSchema(db)
   requirePermission(db, auth, 'task.manage', { nodeId: body?.nodeId })
   const node = scopedNode(db, auth, body?.nodeId)
-  const sourcePaths = normalizeSources(node, body?.sourcePaths)
+  const sourcePaths = normalizeSources(db, auth, node, body?.sourcePaths)
   const maxFiles = body?.maxFiles ?? 10000
   const maxBytes = body?.maxBytes ?? 1024 * 1024 * 1024 * 1024
   if (!Number.isSafeInteger(maxFiles) || maxFiles < 1 || maxFiles > 100000

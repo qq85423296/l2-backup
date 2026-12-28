@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { ApiError } from './lib/errors.js'
 import { nowIso } from './db.js'
 import { auditEventHash } from './services/audit-chain.js'
+import { userCanAccessGatewayLocalNode } from './services/gateway-access.js'
 
 export function requireAdmin(auth) {
   if (auth.user.role !== 'admin') throw new ApiError(403, 'ADMIN_REQUIRED', '需要管理员权限')
@@ -18,11 +19,15 @@ function ownedByUser(row, auth) {
 export function canAccessNode(db, auth, nodeId) {
   const node = db.prepare('SELECT id,owner_user_id FROM nodes WHERE id=? AND organization_id=?').get(nodeId, auth.user.organizationId)
   return ownedByUser(node, auth)
+    || (Boolean(node) && auth.user.role === 'user'
+      && userCanAccessGatewayLocalNode(db, auth.user.id, node.id))
 }
 
 export function scopedNode(db, auth, nodeId) {
   const node = db.prepare('SELECT * FROM nodes WHERE id=? AND organization_id=?').get(nodeId, auth.user.organizationId)
-  if (!ownedByUser(node, auth)) throw new ApiError(404, 'NODE_NOT_FOUND', '节点不存在或不属于当前用户')
+  const gatewayAccess = Boolean(node) && auth.user.role === 'user'
+    && userCanAccessGatewayLocalNode(db, auth.user.id, node.id)
+  if (!ownedByUser(node, auth) && !gatewayAccess) throw new ApiError(404, 'NODE_NOT_FOUND', '节点不存在或不属于当前用户')
   return node
 }
 

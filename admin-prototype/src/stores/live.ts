@@ -29,6 +29,7 @@ export interface LiveUser {
 
 export interface WorkspaceSnapshot {
   defaultBackupDirectory: string
+  gateway?: WorkspaceSnapshotGateway | null
   profile: typeof workspaceState.profile
   nodes: WorkspaceNode[]
   accounts: StorageAccount[]
@@ -42,6 +43,13 @@ export interface WorkspaceSnapshot {
   activities: ActivityItem[]
   channels: Array<(typeof workspaceState.channels)[number]>
   subscriptions: typeof workspaceState.subscriptions
+}
+
+interface WorkspaceSnapshotGateway {
+  enabled: boolean
+  localNodeId: string | null
+  authorizedPaths: string[]
+  storageAccountId: string | null
 }
 
 interface AuthenticatedResponse {
@@ -89,6 +97,7 @@ export function liveErrorMessage(error: unknown, fallback = '请求未完成，�
 export function resetWorkspaceState() {
   workspaceRequestSequence += 1
   workspaceState.defaultBackupDirectory = '/L2云备份'
+  workspaceState.gateway = null
   Object.assign(workspaceState.profile, {
     name: '',
     email: '',
@@ -172,6 +181,14 @@ function applyWorkspaceSnapshot(snapshot: WorkspaceSnapshot) {
     user: '普通用户',
   }
   workspaceState.defaultBackupDirectory = snapshot.defaultBackupDirectory
+  workspaceState.gateway = snapshot.gateway && snapshot.gateway.enabled
+    ? {
+        enabled: true,
+        localNodeId: snapshot.gateway.localNodeId ?? null,
+        authorizedPaths: Array.isArray(snapshot.gateway.authorizedPaths) ? snapshot.gateway.authorizedPaths.slice() : [],
+        storageAccountId: snapshot.gateway.storageAccountId ?? null,
+      }
+    : null
   Object.assign(workspaceState.profile, snapshot.profile, {
     role: roleLabels[snapshot.profile.role] ?? snapshot.profile.role,
   })

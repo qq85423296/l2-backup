@@ -75,3 +75,12 @@ test('completed setup cannot be reopened and normal login remains available', ()
   assert.equal(resolveSetupRedirect('/login', completed), null)
   assert.equal(resolveSetupRedirect('/app/overview', completed), null)
 })
+
+test('gateway auth mode skips password pages and preserves workspace routes', () => {
+  const gateway = { needsSetup: false, checks, authMode: 'gateway' }
+  assert.equal(parseSetupStatus(gateway).authMode, 'gateway')
+  assert.equal(resolveSetupRedirect('/login', gateway), '/app/overview')
+  assert.equal(resolveSetupRedirect('/setup', gateway), '/app/overview')
+  assert.equal(resolveSetupRedirect('/app/overview', gateway), null)
+  assert.equal(resolveSetupRedirect('/app/tasks', gateway), null)
+})

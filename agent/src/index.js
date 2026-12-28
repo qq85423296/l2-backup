@@ -70,7 +70,7 @@ async function recoverConfigWithDeclaredPlugins(originalError) {
     log(`Provider 引导前的基础配置校验未通过：${publicError(error).message}`);
     throw error;
   }
-  const { nodeId, controlUrl, stateDir, agentVersion, enrollmentToken } = probe;
+  const { nodeId, controlUrl, controlSocket, stateDir, agentVersion, enrollmentToken } = probe;
   const state = new StateStore(stateDir);
   await state.init();
   let identity = state.getIdentity();
@@ -91,6 +91,7 @@ async function recoverConfigWithDeclaredPlugins(originalError) {
     const enrolling = new ControlClient({
       baseUrl: controlUrl,
       getToken: () => state.getIdentity()?.agentToken,
+      socketPath: controlSocket || '',
     });
     let enrollment;
     try {
@@ -113,7 +114,7 @@ async function recoverConfigWithDeclaredPlugins(originalError) {
     });
   }
   const getToken = () => state.getIdentity()?.agentToken;
-  const control = new ControlClient({ baseUrl: controlUrl, getToken });
+  const control = new ControlClient({ baseUrl: controlUrl, getToken, socketPath: controlSocket || '' });
   let declaration = null;
   try {
     const heartbeat = await control.heartbeat({

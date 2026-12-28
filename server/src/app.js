@@ -63,6 +63,10 @@ import {
 } from './services/plugin-packages.js'
 import { pluginSyncDeclaration, safeAgentNodeId, serveAgentPluginPackage } from './services/plugin-distribution.js'
 import { createUpdateService } from './services/updates.js'
+import { ensureGatewaySchema } from './services/gateway-access.js'
+import {
+  assertGatewayTransport, authenticateGateway, refreshAllGatewayUsers, refreshGatewayUserGrants,
+} from './services/gateway.js'
 
 const CAPABILITIES = {
   realAuth: true, rbac: true, localFsProvider: true, cloudProvider: false,
@@ -113,6 +117,7 @@ export async function createControlPlane(config, { initialize = true, updateAdap
   ensureScanPreviewSchema(db)
   ensureProviderRegistrySchema(db)
   ensureCoreCompatibilitySchema(db)
+  ensureGatewaySchema(db)
   ensureStorageUploadSchema(db)
   ensureOrganizationSettingsSchema(db)
   ensureInstallerSchema(db)
@@ -124,9 +129,23 @@ export async function createControlPlane(config, { initialize = true, updateAdap
     apprisePython: config.apprisePython || process.env.APPRISE_PYTHON || 'python3',
   }
   const timer = startScheduler(db, config.schedulerIntervalMs, { notificationOptions })
+  let gatewayRefreshTimer = null
+  if (config.gatewayMode) {
+    gatewayRefreshTimer = setInterval(() => {
+      void refreshAllGatewayUsers(db, config).catch(() => {})
+    }, config.gatewayRefreshIntervalMs)
+    gatewayRefreshTimer.unref?.()
+  }
   const server = http.createServer(async (req, res) => {
     const requestId = `req_${randomUUID()}`
     try {
+      assertGatewayTransport(req, config)
+      if (config.gatewayPrefix) {
+        if (req.url === config.gatewayPrefix) req.url = '/'
+        else if (req.url.startsWith(`${config.gatewayPrefix}/`) || req.url.startsWith(`${config.gatewayPrefix}?`)) {
+          req.url = req.url.slice(config.gatewayPrefix.length) || '/'
+        }
+      }
       const url = new URL(req.url, 'http://local')
       const pathname = url.pathname
       if (pathname === '/health/live') return success(res, requestId, { status: 'ok', version: updates.currentVersion(), time: nowIso() })
@@ -134,15 +153,25 @@ export async function createControlPlane(config, { initialize = true, updateAdap
         const check = db.prepare('PRAGMA integrity_check').get()
         return success(res, requestId, { status: check.integrity_check === 'ok' ? 'ok' : 'degraded', database: check.integrity_check, version: updates.currentVersion(), time: nowIso() })
       }
-      if (pathname === '/api/v1/system/capabilities' && req.method === 'GET') return success(res, requestId, CAPABILITIES)
+      if (pathname === '/api/v1/system/capabilities' && req.method === 'GET') {
+        return success(res, requestId, { ...CAPABILITIES, authMode: config.gatewayMode ? 'gateway' : 'password' })
+      }
       if (pathname === '/api/setup/status' && req.method === 'GET') {
         assertSameOrigin(req, config.trustProxy)
-        return success(res, requestId, setup.status())
+        return success(res, requestId, {
+          ...setup.status(),
+          authMode: config.gatewayMode ? 'gateway' : 'password',
+          ...(config.gatewayMode ? { needsSetup: false } : {}),
+        })
       }
       if (pathname === '/api/setup/complete' && req.method === 'POST') {
+        if (config.gatewayMode) throw new ApiError(403, 'GATEWAY_AUTH_ONLY', '网关版本通过统一网关识别身份，不启用本地初始化')
         assertSameOrigin(req, config.trustProxy)
         checkRateLimit(db, `setup-ip:${requestIp(req, config.trustProxy)}`, 10, 300000)
         return success(res, requestId, await setup.complete(await readJson(req)))
+      }
+      if (config.gatewayMode && pathname.startsWith('/api/agent-installer/')) {
+        throw new ApiError(404, 'NOT_FOUND', '商店版不提供外部 Agent 安装入口')
       }
       if (pathname === '/api/agent-installer/install.sh') return serveInstallScript(req, res)
       if (pathname === '/api/agent-installer/agent.tar.gz') return await serveInstallerArtifact(req, res, db, config, 'archive')
@@ -160,6 +189,7 @@ export async function createControlPlane(config, { initialize = true, updateAdap
       if (pathname.startsWith('/api/')) {
         if (!['GET', 'HEAD'].includes(req.method)) assertSameOrigin(req, config.trustProxy)
         if (pathname === '/api/v1/auth/login' && req.method === 'POST') {
+          if (config.gatewayMode) throw new ApiError(403, 'GATEWAY_AUTH_ONLY', '网关版本通过统一网关识别身份，不启用邮箱密码登录')
           const body = await readJson(req)
           checkRateLimit(db, `login-ip:${requestIp(req, config.trustProxy)}`, 30, 300000)
           checkRateLimit(db, `login-account:${sha256(`${requestIp(req, config.trustProxy)}:${String(body.email || '').toLowerCase()}`)}`, 10, 300000)
@@ -170,7 +200,7 @@ export async function createControlPlane(config, { initialize = true, updateAdap
         if (pathname === '/api/v1/version' && req.method === 'GET') {
           return success(res, requestId, { version: updates.currentVersion(), githubUrl: config.updateGithubUrl || 'https://github.com/qq85423296/l2-backup', giteeUrl: 'https://gitee.com/zhpjuyun/l2-backup' })
         }
-        const auth = authenticate(db, req, config)
+        const auth = config.gatewayMode ? authenticateGateway(db, req, config) : authenticate(db, req, config)
         const mutating = !['GET', 'HEAD'].includes(req.method)
         if (mutating) requireCsrf(auth, req)
         if (pathname === '/api/v1/auth/me' && req.method === 'GET') return success(res, requestId, { user: auth.user, csrfToken: auth.csrfToken })
@@ -179,6 +209,7 @@ export async function createControlPlane(config, { initialize = true, updateAdap
           return success(res, requestId, { loggedOut: true }, 200, { 'Set-Cookie': clearSessionCookie(config.cookieSecure) })
         }
         if (pathname === '/api/v1/auth/password' && req.method === 'POST') {
+          if (config.gatewayMode) throw new ApiError(403, 'GATEWAY_AUTH_ONLY', '网关版本不能设置本地密码')
           const result = await changeOwnPassword(db, auth, await readJson(req))
           return success(res, requestId, result, 200, { 'Set-Cookie': clearSessionCookie(config.cookieSecure) })
         }
@@ -213,6 +244,12 @@ export async function createControlPlane(config, { initialize = true, updateAdap
         if (pathname === '/api/v1/notification-deliveries' && req.method === 'GET') return success(res, requestId, listNotificationDeliveries(db, auth, Object.fromEntries(url.searchParams)))
         match = pathMatch(pathname, /^\/api\/v1\/notification-deliveries\/([^/]+)\/retry$/)
         if (match && req.method === 'POST') return success(res, requestId, await retryNotificationDelivery(db, auth, match[0], requestId, notificationOptions))
+        if (pathname === '/api/v1/gateway/directories' && (req.method === 'GET' || req.method === 'POST')) {
+          if (!config.gatewayMode || !auth.gateway) throw new ApiError(404, 'NOT_FOUND', '资源不存在')
+          if (req.method === 'POST') await readJson(req, 16 * 1024)
+          const force = req.method === 'POST' || url.searchParams.get('refresh') === '1'
+          return success(res, requestId, await refreshGatewayUserGrants(db, config, auth, { force }))
+        }
         if (pathname === '/api/v1/workspace' && req.method === 'GET') return success(res, requestId, buildWorkspace(db, auth))
         if (pathname.startsWith('/api/admin/v1/access')) {
           throw new ApiError(404, 'NOT_FOUND', '角色、用户组和授权矩阵管理接口已移除')
@@ -237,6 +274,9 @@ export async function createControlPlane(config, { initialize = true, updateAdap
         }
         if (pathname.startsWith('/api/admin/v1/')) {
           requireAdminRouteAccess(db, auth, pathname, req.method)
+          if (config.gatewayMode && (pathname.startsWith('/api/admin/v1/updates') || pathname.startsWith('/api/admin/v1/plugins'))) {
+            throw new ApiError(403, 'STORE_MANAGED', '网关版本由应用中心管理更新，不提供独立更新或插件分发')
+          }
           if (pathname === '/api/admin/v1/overview' && req.method === 'GET') return success(res, requestId, adminOverview(db))
           if (pathname === '/api/admin/v1/nodes' && req.method === 'GET') return success(res, requestId, adminNodes(db))
           match = pathMatch(pathname, /^\/api\/admin\/v1\/nodes\/([^/]+)$/)
@@ -356,6 +396,7 @@ export async function createControlPlane(config, { initialize = true, updateAdap
     server, db, config, bootstrapSecrets, updates,
     async close() {
       clearInterval(timer)
+      if (gatewayRefreshTimer) clearInterval(gatewayRefreshTimer)
       if (server.listening) await new Promise(resolve => server.close(resolve))
       closeDatabase(db)
     },
@@ -364,6 +405,9 @@ export async function createControlPlane(config, { initialize = true, updateAdap
 
 async function handleUser(req, res, requestId, db, auth, url, pathname, config) {
   let match
+  if (config.gatewayMode && auth.gateway) {
+    await refreshGatewayUserGrants(db, config, auth)
+  }
   if (pathname === '/api/v1/nodes' && req.method === 'GET') {
     const workspace = buildWorkspace(db, auth)
     return success(res, requestId, { items: workspace.nodes, nextCursor: null, hasMore: false })

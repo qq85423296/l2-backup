@@ -1,4 +1,5 @@
 import { ApiError } from '../lib/errors.js'
+import { userCanAccessGatewayLocalNode } from './gateway-access.js'
 
 export const PERMISSIONS = Object.freeze({
   'user.manage': '用户管理', 'node.approve': '节点管理', 'storage.bind': '存储管理',
@@ -28,7 +29,9 @@ export function hasPermission(db, auth, code, { nodeId = null, accountId = null,
   if (role === 'admin') return true
   if (role !== 'user' || ADMIN_ONLY.has(code)) return false
   const organizationId = auth.user.organizationId
-  return owned(db, 'nodes', nodeId, auth.user.id, organizationId)
+  const nodeOwned = owned(db, 'nodes', nodeId, auth.user.id, organizationId)
+    || Boolean(nodeId && userCanAccessGatewayLocalNode(db, auth.user.id, nodeId))
+  return nodeOwned
     && owned(db, 'storage_accounts', accountId, auth.user.id, organizationId)
     && owned(db, 'backup_tasks', taskId, auth.user.id, organizationId)
 }

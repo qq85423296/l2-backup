@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { hashPassword, randomToken, sha256, safeEqual, verifyPassword } from './lib/crypto.js'
 import { ApiError } from './lib/errors.js'
 import { nowIso, transaction } from './db.js'
+import { gatewayLocalNodeId, hasActiveGatewayGrant } from './services/gateway-access.js'
 
 export async function login(db, body, config = {}, req) {
   const email = String(body.email || '').trim().toLowerCase()
@@ -45,6 +46,10 @@ export function publicUser(db, user, config = {}) {
       AND NOT EXISTS (SELECT 1 FROM meta WHERE key='internal_node_id' AND value=nodes.id) ORDER BY name`).all(user.organization_id).map(row => row.id)
     : db.prepare(`SELECT id FROM nodes WHERE owner_user_id=? AND organization_id=? AND deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM meta WHERE key='internal_node_id' AND value=nodes.id) ORDER BY name`).all(user.id, user.organization_id).map(row => row.id)
+  const gatewayNodeId = gatewayLocalNodeId(db)
+  if (gatewayNodeId && hasActiveGatewayGrant(db, user.id) && !nodeIds.includes(gatewayNodeId)) {
+    nodeIds.push(gatewayNodeId)
+  }
   return {
     id: user.id, email: user.email, name: user.name, role: user.role, isAdmin: user.role === 'admin', status: user.status,
     organizationId: user.organization_id, nodeIds,

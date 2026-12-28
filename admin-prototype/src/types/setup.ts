@@ -10,6 +10,7 @@ export interface SetupStatus {
   needsSetup: boolean
   setupToken?: string
   checks: SetupChecks
+  authMode?: 'password' | 'gateway'
 }
 
 export interface AdminSetupInput {
@@ -41,6 +42,9 @@ export function parseSetupStatus(value: unknown): SetupStatus {
   if (value.setupToken !== undefined && typeof value.setupToken !== 'string') {
     throw new Error('初始化状态响应不完整，请重新检查。')
   }
+  if (value.authMode !== undefined && !['password', 'gateway'].includes(String(value.authMode))) {
+    throw new Error('初始化状态响应不完整，请重新检查。')
+  }
   if (value.needsSetup && !value.setupToken) {
     throw new Error('初始化状态暂不可用，请重新检查。')
   }
@@ -48,6 +52,7 @@ export function parseSetupStatus(value: unknown): SetupStatus {
   return {
     needsSetup: value.needsSetup,
     ...(value.setupToken ? { setupToken: value.setupToken } : {}),
+    ...(value.authMode === 'gateway' ? { authMode: 'gateway' as const } : {}),
     checks: {
       database: value.checks.database,
       storage: value.checks.storage,

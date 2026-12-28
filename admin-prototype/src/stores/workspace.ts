@@ -64,6 +64,13 @@ export interface StorageAccount {
   nodeIds?: string[]
 }
 
+export interface GatewayWorkspace {
+  enabled: boolean
+  localNodeId: string | null
+  authorizedPaths: string[]
+  storageAccountId: string | null
+}
+
 export interface BackupTaskFilters {
   include: string[]
   exclude: string[]
@@ -272,6 +279,7 @@ export interface NotificationChannel {
 
 export const workspaceState = reactive({
   defaultBackupDirectory: '/L2云备份',
+  gateway: null as GatewayWorkspace | null,
   profile: {
     name: '演示·周启',
     email: 'demo.zhouqi@example.cn',

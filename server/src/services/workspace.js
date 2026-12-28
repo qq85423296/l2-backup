@@ -6,6 +6,7 @@ import { historicalPackageTarget, snapshotEncryptionDto, templatePackageTarget }
 import { accountDefaultBackupDirectory, defaultBackupDirectory } from './organization-settings.js'
 import { nodeDto as coreNodeDto } from './admin.js'
 import { downloadObjectsForVersion } from './control.js'
+import { activeGatewayGrants, gatewayLocalNodeId, hasActiveGatewayGrant } from './gateway-access.js'
 
 function placeholders(rows) { return rows.map(() => '?').join(',') }
 function scoped(rows, ids) { return ids.length ? rows : [] }
@@ -17,7 +18,14 @@ function nodeIds(db, auth) {
     : db.prepare(`SELECT id FROM nodes n WHERE n.organization_id=? AND n.owner_user_id=? AND n.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM meta WHERE key='internal_node_id' AND value=n.id) ORDER BY n.name`)
       .all(auth.user.organizationId, auth.user.id)
-  return rows.map(row => row.id)
+  const ids = rows.map(row => row.id)
+  const gatewayNodeId = gatewayLocalNodeId(db)
+  if (gatewayNodeId && hasActiveGatewayGrant(db, auth.user.id) && !ids.includes(gatewayNodeId)) {
+    const node = db.prepare('SELECT id FROM nodes WHERE id=? AND organization_id=? AND deleted_at IS NULL')
+      .get(gatewayNodeId, auth.user.organizationId)
+    if (node) ids.push(node.id)
+  }
+  return ids
 }
 
 function bytes(value) {
@@ -52,7 +60,21 @@ function availableProviderDefinition(db, pluginId) {
 export function buildWorkspace(db, auth) {
   const ids = nodeIds(db, auth)
   const marks = placeholders(ids)
-  const nodes = ids.length ? db.prepare(`SELECT * FROM nodes WHERE id IN (${marks}) ORDER BY name`).all(...ids).map(node => coreNodeDto(db, node)) : []
+  const gatewayNodeId = gatewayLocalNodeId(db)
+  const gatewayRoots = gatewayNodeId ? activeGatewayGrants(db, auth.user.id).map(row => row.path) : []
+  const nodes = ids.length ? db.prepare(`SELECT * FROM nodes WHERE id IN (${marks}) ORDER BY name`).all(...ids).map(node => {
+    const dto = coreNodeDto(db, node)
+    if (gatewayNodeId && node.id === gatewayNodeId) {
+      const taskNames = auth.user.role === 'admin'
+        ? db.prepare('SELECT name FROM backup_tasks WHERE node_id=? AND deleted_at IS NULL ORDER BY name').all(node.id)
+        : db.prepare('SELECT name FROM backup_tasks WHERE node_id=? AND owner_user_id=? AND deleted_at IS NULL ORDER BY name').all(node.id, auth.user.id)
+      dto.sourceRoots = gatewayRoots.slice()
+      dto.roots = gatewayRoots.slice()
+      dto.associatedTaskNames = taskNames.map(row => row.name)
+      dto.associatedTaskCount = taskNames.length
+    }
+    return dto
+  }) : []
   const accountRows = auth.user.role === 'admin'
     ? db.prepare('SELECT * FROM storage_accounts WHERE organization_id=? AND deleted_at IS NULL ORDER BY name').all(auth.user.organizationId)
     : db.prepare('SELECT * FROM storage_accounts WHERE organization_id=? AND owner_user_id=? AND deleted_at IS NULL ORDER BY name')
@@ -62,7 +84,7 @@ export function buildWorkspace(db, auth) {
     const external = account.provider !== 'local-fs'
     const definition = availableProviderDefinition(db, account.provider)
     const independentPlugin = external && (definition?.capabilities?.nodeBinding ?? 'none') === 'none'
-    const accountNodeIds = independentPlugin ? []
+    const accountNodeIds = independentPlugin || !ids.length ? []
       : db.prepare(`SELECT node_id FROM storage_account_nodes WHERE account_id=? AND node_id IN (${marks})`).all(account.id, ...ids).map(row => row.node_id)
     const boundNodes = accountNodeIds.map(id => nodeMapForAccounts.get(id)).filter(Boolean)
     const healthy = external
@@ -219,6 +241,12 @@ export function buildWorkspace(db, auth) {
   const activities = activityRows.map(item => ({ id: item.id, time: item.created_at, action: item.action, resource: item.resource, result: item.result, requestId: item.request_id }))
   return {
     defaultBackupDirectory: defaultBackupDirectory(db, auth.user.organizationId),
+    gateway: gatewayNodeId ? {
+      enabled: true,
+      localNodeId: gatewayRoots.length ? gatewayNodeId : null,
+      authorizedPaths: gatewayRoots.slice(),
+      storageAccountId: db.prepare('SELECT account_id FROM gateway_local_storage WHERE user_id=?').get(auth.user.id)?.account_id || null,
+    } : null,
     profile: {
       name: auth.user.name, email: auth.user.email, organization: '默认组织', role: auth.user.role,
       scope: auth.user.role === 'admin' ? `全部资源 · ${ids.length} 个节点` : `我的资源 · ${ids.length} 个节点`,

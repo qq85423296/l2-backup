@@ -278,7 +278,16 @@ export function emptyFilterStats() {
   };
 }
 
+function cancelledBackupError() {
+  return new AgentError('CANCELLED', '备份已按请求取消');
+}
+
+function throwIfBackupAborted(signal) {
+  if (signal?.aborted) throw cancelledBackupError();
+}
+
 export async function scanSourceInventory(sourcePaths, sourceRoots, excludedRoots, limits = {}) {
+  const signal = limits.signal;
   const filters = normalizeFilters(limits.filters);
   const include = filters.include.map(compileGlob);
   const exclude = filters.exclude.map(compileGlob);
@@ -291,6 +300,7 @@ export async function scanSourceInventory(sourcePaths, sourceRoots, excludedRoot
   const seen = new Set();
   let totalBytes = 0;
   for (const input of sourcePaths) {
+    throwIfBackupAborted(signal);
     const { source, root } = await canonicalSource(input, sourceRoots);
     for (const excluded of excludedRoots) {
       if (isWithin(source, excluded) || isWithin(excluded, source)) {
@@ -303,6 +313,7 @@ export async function scanSourceInventory(sourcePaths, sourceRoots, excludedRoot
     const filterBase = initial.isDirectory() ? '' : path.basename(source);
     const stack = [{ absolute: source, relative: relativeBase, filterRelative: filterBase }];
     while (stack.length > 0) {
+      throwIfBackupAborted(signal);
       const current = stack.pop();
       const stat = await lstat(current.absolute);
       if (stat.isSymbolicLink()) throw new AgentError('SYMLINK_NOT_ALLOWED', `拒绝备份符号链接: ${current.absolute}`);
@@ -392,7 +403,8 @@ export async function scanSources(sourcePaths, sourceRoots, excludedRoots, limit
   return (await scanSourceInventory(sourcePaths, sourceRoots, excludedRoots, limits)).entries;
 }
 
-async function backupFile(provider, entry, dek, baseContext, stabilityMs) {
+async function backupFile(provider, entry, dek, baseContext, stabilityMs, signal) {
+  throwIfBackupAborted(signal);
   const observed = await lstat(entry.absolute);
   if (observed.isSymbolicLink() || !observed.isFile()) throw new AgentError('SOURCE_CHANGED', `源文件类型改变: ${entry.absolute}`);
   assertStableStat(entry.scanStat, observed, entry.absolute);
@@ -406,6 +418,7 @@ async function backupFile(provider, entry, dek, baseContext, stabilityMs) {
   else if (typeof provider.assertCapacity === 'function') await provider.assertCapacity(entry.scanStat.size + 1024);
   let handle;
   let input;
+  let abortHandler;
   try {
     handle = await open(entry.absolute, regularFileOpenFlags(), 0);
     const before = await handle.stat();
@@ -413,11 +426,22 @@ async function backupFile(provider, entry, dek, baseContext, stabilityMs) {
     assertStableStat(entry.scanStat, before, entry.absolute);
     const context = encryptionContext({ ...baseContext, role: 'file', relativePath: entry.path });
     input = handle.createReadStream({ autoClose: false, start: 0 });
-    const receipt = await provider.encryptObject({
-      input,
-      dek,
-      context,
-    });
+    if (signal) {
+      throwIfBackupAborted(signal);
+      abortHandler = () => input?.destroy(cancelledBackupError());
+      signal.addEventListener('abort', abortHandler, { once: true });
+    }
+    let receipt;
+    try {
+      receipt = await provider.encryptObject({
+        input,
+        dek,
+        context,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw cancelledBackupError();
+      throw error;
+    }
     const after = await handle.stat();
     const current = await lstat(entry.absolute);
     assertStableStat(before, after, entry.absolute);
@@ -442,12 +466,14 @@ async function backupFile(provider, entry, dek, baseContext, stabilityMs) {
       receipt,
     };
   } finally {
+    if (abortHandler && signal) signal.removeEventListener('abort', abortHandler);
     input?.destroy();
     await handle?.close().catch(() => {});
   }
 }
 
-async function backupPlaintextFile(provider, entry, baseContext, stabilityMs) {
+async function backupPlaintextFile(provider, entry, baseContext, stabilityMs, signal) {
+  throwIfBackupAborted(signal);
   const observed = await lstat(entry.absolute);
   if (observed.isSymbolicLink() || !observed.isFile()) throw new AgentError('SOURCE_CHANGED', `源文件类型改变: ${entry.absolute}`);
   assertStableStat(entry.scanStat, observed, entry.absolute);
@@ -463,18 +489,30 @@ async function backupPlaintextFile(provider, entry, baseContext, stabilityMs) {
   validateBackupEntryName(archivePath);
   let handle;
   let input;
+  let abortHandler;
   try {
     handle = await open(entry.absolute, regularFileOpenFlags(), 0);
     const before = await handle.stat();
     if (!before.isFile()) throw new AgentError('SOURCE_CHANGED', `源不再是普通文件: ${entry.absolute}`);
     assertStableStat(entry.scanStat, before, entry.absolute);
     input = handle.createReadStream({ autoClose: false, start: 0 });
-    const receipt = await provider.storePlaintextObject({
-      input,
-      context: { ...baseContext, role: 'file', relativePath: entry.path },
-      archivePath,
-      maxBytes: before.size,
-    });
+    if (signal) {
+      throwIfBackupAborted(signal);
+      abortHandler = () => input?.destroy(cancelledBackupError());
+      signal.addEventListener('abort', abortHandler, { once: true });
+    }
+    let receipt;
+    try {
+      receipt = await provider.storePlaintextObject({
+        input,
+        context: { ...baseContext, role: 'file', relativePath: entry.path },
+        archivePath,
+        maxBytes: before.size,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw cancelledBackupError();
+      throw error;
+    }
     const after = await handle.stat();
     const current = await lstat(entry.absolute);
     assertStableStat(before, after, entry.absolute);
@@ -495,6 +533,7 @@ async function backupPlaintextFile(provider, entry, baseContext, stabilityMs) {
       receipt,
     };
   } finally {
+    if (abortHandler && signal) signal.removeEventListener('abort', abortHandler);
     input?.destroy();
     await handle?.close().catch(() => {});
   }
@@ -856,18 +895,19 @@ async function finishCloudBackup({ provider, masterKey, draft, confirmPlan, afte
 
 async function backupPlaintextInventory({
   provider, masterKey, runId, nodeId, taskId, nodeName, storageAccountName, taskName, subdirectory,
-  inventory, createdAt, stabilityMs, operationContext, options,
+  inventory, createdAt, stabilityMs, operationContext, options, signal,
 }) {
   const baseContext = { nodeId, taskId, runId, versionId: runId };
   const entries = [];
   const stagedObjects = [];
   const archivePaths = new Set(['descriptor.json', 'manifest.json']);
   for (const entry of inventory.entries) {
+    throwIfBackupAborted(signal);
     if (entry.type === 'directory') {
       entries.push({ type: 'directory', path: entry.path, mode: entry.mode, mtimeMs: entry.mtimeMs });
       continue;
     }
-    const backedUp = await backupPlaintextFile(provider, entry, baseContext, stabilityMs);
+    const backedUp = await backupPlaintextFile(provider, entry, baseContext, stabilityMs, signal);
     if (archivePaths.has(backedUp.entry.archivePath)) {
       throw new AgentError('PATH_CONFLICT', `多个源映射到相同 ZIP 条目: ${backedUp.entry.archivePath}`);
     }
@@ -980,7 +1020,9 @@ async function directBackupUnlocked(options) {
     subdirectory = '',
     stabilityMs = 0,
     excludedRoots = [],
+    signal = null,
   } = options;
+  throwIfBackupAborted(signal);
   assertVersionId(runId);
   const encrypted = options.encrypted === undefined ? true : options.encrypted;
   if (typeof encrypted !== 'boolean') throw new AgentError('INVALID_CONFIG', 'encrypted 必须是显式 boolean');
@@ -1088,7 +1130,9 @@ async function directBackupUnlocked(options) {
     filters,
     stableWindowMs,
     now: options.now,
+    signal,
   });
+  throwIfBackupAborted(signal);
   await reportBackupProgress(options, '源文件扫描完成', `共 ${inventory.stats.includedFileCount} 个文件，${inventory.stats.includedBytes} 字节`, {
     fileCount: inventory.stats.includedFileCount, sizeBytes: inventory.stats.includedBytes,
   });
@@ -1118,6 +1162,7 @@ async function directBackupUnlocked(options) {
       stabilityMs,
       operationContext,
       options,
+      signal,
     });
   }
   await reportBackupProgress(options, '正在加密并暂存备份数据', '正在加密文件并准备上传对象');
@@ -1126,10 +1171,11 @@ async function directBackupUnlocked(options) {
     const entries = [];
     const stagedObjects = [];
     for (const entry of scanned) {
+      throwIfBackupAborted(signal);
       if (entry.type === 'directory') {
         entries.push({ type: 'directory', path: entry.path, mode: entry.mode, mtimeMs: entry.mtimeMs });
       } else {
-        const backedUp = await backupFile(provider, entry, dek, baseContext, stabilityMs);
+        const backedUp = await backupFile(provider, entry, dek, baseContext, stabilityMs, signal);
         entries.push(backedUp.entry);
         stagedObjects.push({ ...backedUp.receipt, role: 'file' });
       }

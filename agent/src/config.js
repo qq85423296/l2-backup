@@ -210,6 +210,13 @@ function directOptions(value) {
   return parsed;
 }
 
+function booleanEnv(value, fallback, name) {
+  if (value === undefined || value === '') return fallback;
+  if (['1', 'true', 'yes', 'on'].includes(String(value).toLowerCase())) return true;
+  if (['0', 'false', 'no', 'off'].includes(String(value).toLowerCase())) return false;
+  throw new AgentError('INVALID_CONFIG', `${name} 必须是布尔值`);
+}
+
 export function readDirectPluginOptions(provider, env = process.env) {
   const prefix = pluginEnvPrefix(provider);
   const configuredDirectOptions = directOptions(env[`${prefix}_DIRECT_OPTIONS_JSON`]);
@@ -261,6 +268,16 @@ export function loadAgentConfig(env = process.env, { pluginRegistry } = {}) {
     : provider === 'local-fs'
       ? path.resolve(required(env.AGENT_REPOSITORY_ROOT, 'AGENT_REPOSITORY_ROOT'))
       : '';
+  const controlSocket = String(env.AGENT_CONTROL_SOCKET || '').trim();
+  const rawControlSocket = typeof env.AGENT_CONTROL_SOCKET === 'string' ? env.AGENT_CONTROL_SOCKET : '';
+  const effectiveControlSocket = rawControlSocket.startsWith('\0') ? rawControlSocket : controlSocket;
+  if (effectiveControlSocket.startsWith('\0')) {
+    if (effectiveControlSocket.length < 2 || effectiveControlSocket.length > 100 || effectiveControlSocket.includes('/')) {
+      throw new AgentError('INVALID_CONFIG', 'AGENT_CONTROL_SOCKET 抽象套接字名称无效');
+    }
+  } else if (effectiveControlSocket && !path.isAbsolute(effectiveControlSocket)) {
+    throw new AgentError('INVALID_CONFIG', 'AGENT_CONTROL_SOCKET 必须是绝对路径');
+  }
   const plugin = LEGACY_PROVIDERS.includes(provider)
     ? null
     : readConfiguredPlugin(provider, env, stateDir);
@@ -268,6 +285,7 @@ export function loadAgentConfig(env = process.env, { pluginRegistry } = {}) {
     provider,
     plugin,
     controlUrl: required(env.CONTROL_URL || env.AGENT_CONTROL_URL, 'CONTROL_URL 或 AGENT_CONTROL_URL'),
+    controlSocket: effectiveControlSocket,
     nodeId: required(env.AGENT_NODE_ID, 'AGENT_NODE_ID'),
     nodeName: env.AGENT_NODE_NAME || '',
     enrollmentToken: readEnrollmentToken(env, stateDir),
@@ -287,6 +305,7 @@ export function loadAgentConfig(env = process.env, { pluginRegistry } = {}) {
     pollIntervalMs: Number(env.AGENT_POLL_INTERVAL_MS || 5000),
     requestTimeoutMs: Number(env.AGENT_REQUEST_TIMEOUT_MS || 30_000),
     offlineLeaseHours: Number(env.AGENT_OFFLINE_LEASE_HOURS || 72),
+    allowOfflineRuns: booleanEnv(env.AGENT_ALLOW_OFFLINE_RUNS, true, 'AGENT_ALLOW_OFFLINE_RUNS'),
     watchReconcileMs: Number(env.AGENT_WATCH_RECONCILE_MS || 60_000),
     maxBackupFiles: Number(env.AGENT_MAX_BACKUP_FILES || 100_000),
     maxBackupBytes: Number(env.AGENT_MAX_BACKUP_BYTES || 1024 * 1024 * 1024 * 1024),

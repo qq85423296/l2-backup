@@ -13,10 +13,14 @@ import { mockSuccess } from '../../utils/prototype'
 import { ElMessage } from 'element-plus'
 import { isRealMode } from '../../config/runtime'
 import { refreshWorkspace } from '../../stores/live'
+import { apiFetch } from '../../services/api'
 
 const router = useRouter()
 const isMobile = useMediaQuery('(max-width: 767px)')
 const refreshing = ref(false)
+const gatewayRefreshing = ref(false)
+const gateway = computed(() => workspaceState.gateway)
+const gatewayReady = computed(() => Boolean(gateway.value?.authorizedPaths?.length))
 const pendingAlerts = computed(() => workspaceState.alerts.filter((alert) => ['未处理', '跟进中'].includes(alert.status)))
 const onlineCount = computed(() => workspaceState.nodes.filter((node) => isRealMode ? node.status === '在线' : node.status !== '状态未知').length)
 const unknownNodeCount = computed(() => workspaceState.nodes.filter((node) => node.status === '状态未知').length)
@@ -63,6 +67,20 @@ async function refresh() {
     refreshing.value = false
   }
 }
+
+async function refreshGatewayDirectories() {
+  if (gatewayRefreshing.value) return
+  gatewayRefreshing.value = true
+  try {
+    await apiFetch('/api/v1/gateway/directories', { method: 'POST', json: {} })
+    await refreshWorkspace()
+    ElMessage.success('已刷新目录授权')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '刷新目录授权失败')
+  } finally {
+    gatewayRefreshing.value = false
+  }
+}
 </script>
 
 <template>
@@ -74,6 +92,24 @@ async function refresh() {
         <ElButton type="primary" :icon="Refresh" :loading="refreshing" @click="refresh">刷新快照</ElButton>
       </template>
     </PageHeader>
+
+    <PanelCard v-if="isRealMode && gateway?.enabled" title="本机备份设置" subtitle="先授权目录，再选择目标位置和备份策略；授权仅对当前飞牛用户生效">
+      <div v-if="!gatewayReady" class="gateway-setup">
+        <ElAlert type="warning" :closable="false" show-icon title="还没有已授权的目录"
+          description="请在飞牛应用设置中为本应用添加要保护的目录，然后点击刷新。系统会按当前用户身份校验目录权限，不会展示其他用户的目录。" />
+        <ElButton type="primary" :loading="gatewayRefreshing" @click="refreshGatewayDirectories">刷新目录授权</ElButton>
+      </div>
+      <div v-else class="gateway-setup">
+        <p class="gateway-setup__summary">已授权 {{ gateway.authorizedPaths.length }} 个目录；目标位置使用你的本机备份空间，备份策略由你创建的任务决定。撤销目录授权后，相关任务会自动暂停。</p>
+        <ul class="gateway-setup__paths">
+          <li v-for="path in gateway.authorizedPaths" :key="path"><code>{{ path }}</code></li>
+        </ul>
+        <div class="gateway-setup__actions">
+          <ElButton type="primary" :icon="Plus" @click="router.push('/app/tasks?create=1')">设置备份策略</ElButton>
+          <ElButton :loading="gatewayRefreshing" @click="refreshGatewayDirectories">刷新目录授权</ElButton>
+        </div>
+      </div>
+    </PanelCard>
 
     <div class="metric-grid" aria-label="我的备份关键指标">
       <MetricCard label="最近合格版本" :value="latestVersion ? latestVersion.createdAt.slice(5, 16) : '暂无合格版本'" note="满足任务最低核验要求" :trend="latestVersion?.verification ?? '等待首次强核验'" tone="success" :icon="CircleCheck" />
@@ -148,6 +184,11 @@ async function refresh() {
 .workspace-trend-value small { font-size: 13px; font-weight: 400; }
 .workspace-inline-note { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
 .workspace-inline-note :deep(svg) { width: 15px; }
+.gateway-setup { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
+.gateway-setup__summary { margin: 0; color: var(--ink-secondary); line-height: 1.7; }
+.gateway-setup__paths { display: flex; flex-direction: column; gap: 6px; width: 100%; margin: 0; padding: 0; list-style: none; }
+.gateway-setup__paths code { display: inline-block; padding: 4px 8px; background: var(--surface-subtle); border-radius: 5px; font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.gateway-setup__actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .schedule-list { margin: 0; padding: 0; list-style: none; }
 .schedule-list li { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .schedule-list li:last-child { border-bottom: 0; }

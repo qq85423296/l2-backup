@@ -64,12 +64,51 @@ function updateInstallModeEnv(value) {
   return mode
 }
 
+function gatewayHeaderEnv(value, fallback, name) {
+  const header = String(value || fallback).trim().toLowerCase()
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(header)) throw new Error(`${name} 必须是有效的 HTTP Header 名称`)
+  return header
+}
+
 export function loadConfig(env = process.env) {
   const production = env.NODE_ENV === 'production'
   const cookieSecure = booleanEnv(env.COOKIE_SECURE, production)
   const trustProxy = booleanEnv(env.TRUST_PROXY, false, 'TRUST_PROXY')
   const setupMode = booleanEnv(env.SETUP_MODE, false, 'SETUP_MODE')
+  const gatewayMode = booleanEnv(env.L2_GATEWAY_MODE, false, 'L2_GATEWAY_MODE')
   if (production && !cookieSecure) throw new Error('生产环境必须设置 COOKIE_SECURE=true')
+  const rawGatewaySocket = typeof env.L2_GATEWAY_SOCKET === 'string' ? env.L2_GATEWAY_SOCKET : ''
+  const gatewaySocket = rawGatewaySocket.startsWith('\0') ? rawGatewaySocket : rawGatewaySocket.trim()
+  const abstractGatewaySocket = gatewaySocket.startsWith('\0')
+  if (gatewayMode) {
+    if (abstractGatewaySocket) {
+      if (gatewaySocket.length < 2 || gatewaySocket.length > 100 || gatewaySocket.includes('/')) {
+        throw new Error('L2_GATEWAY_SOCKET 抽象套接字名称无效')
+      }
+    } else if (!gatewaySocket || !path.isAbsolute(gatewaySocket) || gatewaySocket.includes('\0')) {
+      throw new Error('网关模式必须设置绝对路径 L2_GATEWAY_SOCKET')
+    }
+    if (setupMode) throw new Error('网关模式与首次初始化模式不能同时启用')
+  } else if (gatewaySocket) {
+    throw new Error('未启用 L2_GATEWAY_MODE 时不能配置 L2_GATEWAY_SOCKET')
+  }
+  const gatewayPrefix = String(env.L2_GATEWAY_PREFIX || '').trim().replace(/\/+$/, '')
+  if (gatewayPrefix && (!gatewayPrefix.startsWith('/') || gatewayPrefix.includes('\0') || gatewayPrefix.includes('..'))) {
+    throw new Error('L2_GATEWAY_PREFIX 必须是以 / 开头的安全路径前缀')
+  }
+  const rawGatewayApiSocket = typeof env.L2_GATEWAY_API_SOCKET === 'string' ? env.L2_GATEWAY_API_SOCKET : ''
+  const gatewayApiSocket = rawGatewayApiSocket.startsWith('\0') ? rawGatewayApiSocket : rawGatewayApiSocket.trim()
+  if (gatewayApiSocket && !gatewayApiSocket.startsWith('\0')
+    && (!path.isAbsolute(gatewayApiSocket) || gatewayApiSocket.includes('\0'))) {
+    throw new Error('L2_GATEWAY_API_SOCKET 必须是绝对路径')
+  }
+  const gatewaySource = String(env.L2_GATEWAY_SOURCE || 'gateway').trim()
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(gatewaySource)) throw new Error('L2_GATEWAY_SOURCE 格式无效')
+  const gatewayFoldersRequest = String(env.L2_GATEWAY_FOLDERS_REQUEST || 'folders.list').trim()
+  const gatewayAclRequest = String(env.L2_GATEWAY_ACL_REQUEST || 'acl.check').trim()
+  for (const [value, name] of [[gatewayFoldersRequest, 'L2_GATEWAY_FOLDERS_REQUEST'], [gatewayAclRequest, 'L2_GATEWAY_ACL_REQUEST']]) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)) throw new Error(`${name} 格式无效`)
+  }
   const port = Number(env.PORT || 8080)
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT 无效')
   const sourceRoots = String(env.BOOTSTRAP_SOURCE_ROOTS || '/srv/backup')
@@ -130,6 +169,19 @@ export function loadConfig(env = process.env) {
     cookieSecure,
     trustProxy,
     setupMode,
+    gatewayMode,
+    gatewaySocket,
+    gatewayPrefix,
+    gatewayAppName: String(env.L2_GATEWAY_APP_NAME || 'l2-backup').trim().slice(0, 100) || 'l2-backup',
+    gatewaySource,
+    gatewayFoldersRequest,
+    gatewayAclRequest,
+    gatewayUidHeader: gatewayHeaderEnv(env.L2_GATEWAY_UID_HEADER, 'x-gateway-user-id', 'L2_GATEWAY_UID_HEADER'),
+    gatewayUsernameHeader: gatewayHeaderEnv(env.L2_GATEWAY_USERNAME_HEADER, 'x-gateway-username', 'L2_GATEWAY_USERNAME_HEADER'),
+    gatewayAdminHeader: gatewayHeaderEnv(env.L2_GATEWAY_ADMIN_HEADER, 'x-gateway-admin', 'L2_GATEWAY_ADMIN_HEADER'),
+    gatewayApiSocket,
+    gatewayApiTimeoutMs: integerEnv(env.L2_GATEWAY_API_TIMEOUT_MS, 10000, 'L2_GATEWAY_API_TIMEOUT_MS', 100, 120000),
+    gatewayRefreshIntervalMs: integerEnv(env.L2_GATEWAY_REFRESH_INTERVAL_MS, 30000, 'L2_GATEWAY_REFRESH_INTERVAL_MS', 1000, 3600000),
     frameAncestors,
     adminEmail: String(env.ADMIN_EMAIL || 'admin@localhost').trim().toLowerCase(),
     adminPassword: env.ADMIN_PASSWORD || '',

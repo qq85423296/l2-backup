@@ -150,6 +150,9 @@ export function heartbeat(db, node, body) {
       downloadRoot === undefined ? node.download_root : downloadRoot, receivedAt, node.id)
   return {
     accepted: true, serverTime: receivedAt, configVersion, appliedVersion,
+    cancelledRuns: db.prepare(`SELECT id AS runId, task_id AS taskId FROM backup_runs
+      WHERE node_id=? AND cancel_requested=1 AND status IN ('QUEUED','RUNNING','UNKNOWN')
+      ORDER BY created_at LIMIT 100`).all(node.id),
   }
 }
 
@@ -365,7 +368,12 @@ function updateRunForCommand(db, runId, body) {
     if (run.status !== 'UNKNOWN') db.prepare("UPDATE backup_runs SET status='RUNNING',stage='Agent 已受理',started_at=COALESCE(started_at,?),message=? WHERE id=?")
       .run(nowIso(), String(body.message || 'Agent 已受理'), run.id)
   } else if (body.status === 'FAILED') {
-    db.prepare("UPDATE backup_runs SET status='FAILED',stage='Agent 执行失败',finished_at=?,message=? WHERE id=?").run(nowIso(), String(body.message || 'Agent 执行失败'), run.id)
+    if (run.cancel_requested && body.payload?.error?.code === 'CANCELLED') {
+      db.prepare("UPDATE backup_runs SET status='CANCELLED',stage='已按取消请求中止',finished_at=?,message=? WHERE id=?")
+        .run(nowIso(), String(body.message || 'Agent 已按取消请求中止执行'), run.id)
+    } else {
+      db.prepare("UPDATE backup_runs SET status='FAILED',stage='Agent 执行失败',finished_at=?,message=? WHERE id=?").run(nowIso(), String(body.message || 'Agent 执行失败'), run.id)
+    }
   } else if (body.status === 'UNKNOWN') {
     db.prepare("UPDATE backup_runs SET status='UNKNOWN',stage='结果未知，等待对账',message=? WHERE id=?").run(String(body.message || '命令结果未知'), run.id)
   } else if (body.status === 'COMPLETED') {

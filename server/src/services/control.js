@@ -16,6 +16,7 @@ import { historicalPackageTarget, snapshotEncryptionDto } from './package-target
 import { getProviderDefinition } from './provider-registry.js'
 import { accountDefaultBackupDirectory } from './organization-settings.js'
 import { activeDeletion } from './backup-delete.js'
+import { activeGatewayGrants, effectiveSourceRoots, isGatewayLocalNode, taskCoveredByGrants } from './gateway-access.js'
 
 const TERMINAL_RUNS = new Set(['SUCCEEDED', 'FAILED', 'CANCELLED'])
 
@@ -74,7 +75,7 @@ export function validateTaskBody(db, auth, body, { existingTaskId = null } = {})
   const node = scopedNode(db, auth, body.nodeId)
   if (node.deleted_at) throw new ApiError(409, 'NODE_DELETED', '节点已删除，不能创建新任务')
   if (!node.enabled) throw new ApiError(409, 'NODE_DISABLED', '节点已禁用')
-  const roots = JSON.parse(node.source_roots)
+  const roots = effectiveSourceRoots(db, node, auth)
   const sourcePaths = body.sourcePaths.map(source => {
     if (typeof source !== 'string' || !path.posix.isAbsolute(source) || source.includes('\0') || source.includes('\\')) {
       throw new ApiError(400, 'UNSAFE_SOURCE_PATH', '来源必须是 POSIX 绝对路径')
@@ -230,6 +231,15 @@ function unattendedWriteAllowed(db, account) {
 export function createRun(db, auth, taskId, requestId, options = {}) {
   const task = scopedTask(db, auth, taskId)
   if (task.deleted_at) throw new ApiError(409, 'TASK_DELETED', '任务已删除，不能创建新运行')
+  const runNode = db.prepare('SELECT * FROM nodes WHERE id=?').get(task.node_id)
+  if (runNode && isGatewayLocalNode(db, runNode.id)) {
+    const grants = activeGatewayGrants(db, task.owner_user_id || '').map(row => row.path)
+    let sourcePaths = []
+    try { sourcePaths = JSON.parse(task.source_paths || '[]') } catch { /* malformed task stays denied */ }
+    if (!taskCoveredByGrants(sourcePaths, grants)) {
+      throw new ApiError(403, 'SOURCE_GRANT_REVOKED', '目录授权已撤销，任务不能继续执行')
+    }
+  }
   const account = scopedAccount(db, auth, task.target_account_id)
   requireEnabledAccountProvider(db, account)
   const manualTest = options.manualTest === true
